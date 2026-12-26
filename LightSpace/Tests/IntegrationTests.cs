@@ -1,0 +1,197 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+namespace LightSpace
+{
+    internal static class IntegrationTests
+    {
+        private static void Require(bool ok, string reason)
+        {
+            if (!ok) throw new Exception(reason);
+        }
+
+        private static void Denied(Map response, string code)
+        {
+            Require(Equals(Wire.Field(response, "isError"), true), "Expected denial: " + code);
+            string text = (string)((Map)((object[])response["content"])[0])["text"];
+            Require(text.StartsWith(code + " "), "Wrong denial: " + text);
+        }
+
+        private static string Approve(Coordinator owner, Client client, Rights rights, bool single)
+        {
+            var ask = client.Tool("request_access", new { });
+            Require(Equals(ask["state"], "pending"), "Expected pending");
+            string code = (string)ask["code"];
+            Require(owner.State().Code == code, "Pairing mismatch");
+            bool blocked = false;
+            try { owner.Authorize("different", rights, single); }
+            catch (InvalidOperationException) { blocked = true; }
+            Require(blocked, "Mismatched approval accepted");
+            owner.Authorize(code, rights, single);
+            var status = client.Tool("get_workspace_status", new { });
+            Require(Equals(status["state"], "connected"), "Approval failed");
+            Require(Equals(status["executionIdentity"], owner.State().Space.ExecutionIdentity), "Wrong execution identity");
+            return (string)status["workspace_id"];
+        }
+
+        private static void Notes(Coordinator owner, bool agent = false)
+        {
+            owner.Start(new Options { Kind = SpaceKind.Note, UseAgent = agent });
+            Require(owner.State().Space.IsAgent == agent, "Wrong note execution account");
+            using (var client = new Client())
+            {
+                Require(client.ToolCount == 22, "Incomplete catalog");
+                Require(Equals(client.Tool("get_workspace_status", new { })["state"], "disconnected"), "Default grant");
+                Denied(client.Raw("read_note", new { workspace_id = "guess" }), "not_connected");
+                var pending = client.Tool("request_access", new { });
+                Require(!pending.ContainsKey("workspace_id"), "Pre-approval ID leak");
+                Denied(client.Raw("read_note", new { workspace_id = "guess" }), "awaiting_approval");
+                string id = Approve(owner, client, Rights.Read | Rights.View, true);
+                var current = new { workspace_id = id };
+                Denied(client.Raw("read_note", new { workspace_id = "stale" }), "expired_id");
+                Denied(client.Raw("update_note", new { workspace_id = id, title = "未授权", body = "数据" }), "not_granted");
+                Denied(client.Raw("stop_workspace", current), "not_granted");
+                var result = client.Tool("capture_workspace", current);
+                var bytes = (byte[])result["png"];
+                Require(bytes.SequenceEqual(owner.State().Space.LastFrame.Png), "MCP and preview differ");
+                using (var stream = new MemoryStream(bytes))
+                using (var bmp = new Bitmap(stream)) Require(bmp.Width == 960 && bmp.Height == 600, "Expected note bitmap");
+                Denied(client.Raw("capture_workspace", current), "not_granted");
+                Require(Equals(client.Tool("read_note", current)["title"], "本周计划"), "Bad Unicode");
+                owner.Pause(true);
+                Denied(client.Raw("read_note", current), "paused");
+                owner.Pause(false);
+                owner.Authorize(owner.State().Code, Rights.Read | Rights.Write, false);
+                client.Tool("update_note", new { workspace_id = id, title = "更新后的便笺", body = "Hello 轻境 🌿" });
+                Require(Equals(client.Tool("read_note", current)["body"], "Hello 轻境 🌿"), "Update failed");
+                client.Tool("revoke_permission", new { workspace_id = id, permission = "read" });
+                Denied(client.Raw("read_note", current), "not_granted");
+                owner.Revoke(owner.State().Code);
+                Require(!owner.State().Approved, "Revocation failed");
+                Require(Equals(Wire.Field(client.Raw("read_note", current), "isError"), true), "Read after revocation");
+            }
+            owner.Stop("便笺验收");
+            Console.WriteLine("PASS: actual MCP handshake, consent, wrong code / ID, one frame, same PNG, pause, update, partial and complete revoke");
+        }
+
+        private static void FileCases(Coordinator owner, bool agent = false)
+        {
+            owner.Start(new Options { Kind = SpaceKind.Files, SampleFiles = true, AllowOutputs = true, UseAgent = agent });
+            Require(owner.State().Space.IsAgent == agent, "Wrong file execution account");
+            using (var client = new Client())
+            {
+                string id = Approve(owner, client, Rights.Read | Rights.Write | Rights.Stop, false);
+                var list = client.Tool("list_files", new { workspace_id = id });
+                Require(((object[])list["inputs"]).Length == 2, "Failed to import sample files");
+                var input = client.Tool("read_file", new { workspace_id = id, source = "input", name = "项目计划.md" });
+                Require(((string)input["text"]).Contains("摄影作品"), "Wrong content");
+                Denied(client.Raw("read_file", new { workspace_id = id, source = "input", name = "../other.txt" }), "operation_failed");
+                Denied(client.Raw("capture_workspace", new { workspace_id = id }), "not_granted");
+                var output = new { workspace_id = id, name = "汇总.md", text = "周五 · 布展" };
+                client.Tool("write_output", output);
+                Denied(client.Raw("write_output", output), "operation_failed");
+                var read = client.Tool("read_file", new { workspace_id = id, source = "output", name = output.name });
+                Require(Equals(read["text"], output.text), "Staging failed");
+                client.Tool("stop_workspace", new { workspace_id = id });
+                Require(owner.State().Space == null && !owner.State().CleanupFailed, "Stop failed");
+            }
+            Console.WriteLine("PASS: file task through MCP, read, scope denial, staged text, overwrite refusal and granted stop");
+        }
+
+        private static void Reader(Coordinator owner, bool agent = false)
+        {
+            owner.Start(new Options { Kind = SpaceKind.Reader, UseAgent = agent });
+            Require(owner.State().Space.IsAgent == agent, "Wrong reader execution account");
+            using (var client = new Client())
+            {
+                string id = Approve(owner, client, Rights.Read | Rights.Navigate, false);
+                var data = client.Tool("read_page", new { workspace_id = id, offset = 0 });
+                Require(((string)data["text"]).Contains("独立阅读室"), "Wrong article");
+                client.Tool("open_page", new { workspace_id = id, page = 2 });
+                Denied(client.Raw("open_page", new { workspace_id = id, page = 3 }), "operation_failed");
+                Denied(client.Raw("capture_workspace", new { workspace_id = id }), "not_granted");
+                Require(((string)client.Tool("read_page", new { workspace_id = id, offset = 0 })["text"]).Contains("城市观察"), "Page not changed");
+            }
+            Require(SpinWait.SpinUntil(() => owner.State().Code == null, 3000), "Connector exit did not release grant");
+            owner.Stop("阅读验收");
+            Console.WriteLine("PASS: browser page scope, read and view separation, connection EOF");
+        }
+
+        private static void Expiration()
+        {
+            long time = 1000;
+            using (var owner = new Coordinator(() => Interlocked.Read(ref time)))
+            {
+                owner.Start(new Options { Kind = SpaceKind.Files, Minutes = 1 });
+                var client = new Connection();
+                owner.Invoke(client, "request_access", new Map());
+                owner.Authorize(client.Code, Rights.Read, false);
+                string oldId = owner.State().Space.Id;
+                Interlocked.Add(ref time, 61000);
+                owner.Invoke(client, "list_files", new Map { { "workspace_id", oldId } });
+                Require(!owner.CanDeliver(client), "Expired lease");
+                Require(SpinWait.SpinUntil(() => owner.State().Space == null && !owner.State().Stopping, 5000), "Automatic expiry failed");
+                owner.Start(new Options { Kind = SpaceKind.Files });
+                Require(oldId != owner.State().Space.Id, "Task id reused");
+                Require(!owner.CanDeliver(client), "Old connection accepted");
+            }
+            Console.WriteLine("PASS: simulated monotonic expiry, no stale authorization across tasks");
+        }
+
+        [STAThread]
+        internal static int Main(string[] args)
+        {
+            try
+            {
+                if (args.Length == 1 && args[0] == "--reader-audit")
+                {
+                    AgentReaderTests.Run();
+                    return ReaderSafetyTests.Main(args);
+                }
+                if (args.Length == 1 && args[0] == "--read-docs") return DocumentationCheck.Run(false);
+                if (args.Length == 1 && args[0] == "--agent-docs") return DocumentationCheck.RunAgent(false);
+                if (args.Length == 1 && args[0] == "--agent-docs-proxy") return DocumentationCheck.RunAgent(true);
+                if (args.Length == 1 && args[0] == "--read-docs-proxy") return DocumentationCheck.Run(true);
+                if (args.Length == 1 && args[0] == "--agent-codex") return CodexFixture.Run();
+                if (args.Length == 2 && args[0] == "--live-codex") return CodexFixture.Run(args[1]);
+                if (args.Length == 1 && args[0] == "--live-speed") return LiveSpeed.Run();
+                if (args.Length == 1 && args[0] == "--live-memory") return LiveSpeed.Run(true);
+                if (args.Length == 1 && new[] { "--live", "--live-agent", "--live-docs", "--live-agent-docs",
+                    "--live-docs-proxy", "--live-agent-docs-proxy" }.Contains(args[0]))
+                    return LiveTests.Run(args[0].Contains("-agent"), args[0].Contains("-docs"), args[0].EndsWith("-proxy"));
+                if (args.Length == 1 && args[0] == "--agent-protocol")
+                {
+                    AgentProtocolTests.Run();
+                    return 0;
+                }
+                bool smoke = args.Length == 1 && args[0] == "--agent-note";
+                bool agent = smoke || (args.Length == 1 && args[0] == "--agent");
+                if (!agent && args.Length != 0) return PrivateDesktop.Run(args);
+                using (var owner = new Coordinator())
+                using (var server = new AccessServer(owner))
+                {
+                    Require(SpinWait.SpinUntil(() => server.Available, 3000), "Pipe unavailable");
+                    if (agent) Console.WriteLine("Real LightSpaceAgent MCP checks");
+                    else PermissionTests.Run(owner);
+                    Notes(owner, agent);
+                    if (agent) AgentAcceptance.Notes(owner);
+                    if (smoke) return 0;
+                    FileCases(owner, agent);
+                    if (agent) AgentAcceptance.Files(owner);
+                    Reader(owner, agent);
+                    if (agent) AgentAcceptance.Reader(owner);
+                    Require(!owner.State().CleanupFailed, "Worker cleanup incomplete");
+                    Require(!String.Join("\n", owner.History()).Contains("摄影作品"), "Private log content");
+                }
+                Expiration();
+                return 0;
+            }
+            catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+        }
+    }
+}

@@ -1,0 +1,246 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Threading;
+using Map = System.Collections.Generic.Dictionary<string, object>;
+
+namespace LightSpace
+{
+    // Both engines execute the same fixed functions in a separate script realm.
+    // No client expression, script, selector, debug command, coordinate or keystroke.
+    internal sealed partial class WebSurface : ILiveSurface
+    {
+        private readonly SiteRoute route;
+        private readonly FirefoxTransport firefox;
+        private readonly BrowserProtocol chromium;
+        private readonly string context;
+        private readonly string[] hosts;
+        private readonly string demo;
+        private readonly Dictionary<string, Target> ids = new Dictionary<string, Target>();
+        private int disposed;
+        private string loaded;
+        private sealed class Target { internal string Key, Action; }
+
+        public bool Valid { get { return Volatile.Read(ref disposed) == 0 && route.Valid &&
+            (firefox != null ? firefox.Valid : chromium != null && chromium.IsValid); } }
+
+        internal WebSurface(string engine, string desktop, string[] pages, IPEndPoint upstream,
+            CancellationToken startup = default(CancellationToken))
+        {
+            startup.ThrowIfCancellationRequested();
+            if (engine == "firefox" ? desktop == null : desktop != null || engine != "chrome" && engine != "edge")
+                throw new LiveFailure("scope");
+            route = new SiteRoute(pages, upstream);
+            hosts = route.Sites.Select(u => u.IdnHost).Distinct().ToArray();
+            demo = "data:text/html;charset=utf-8," + Uri.EscapeDataString(Demo);
+            try
+            {
+                if (desktop != null)
+                {
+                    PrivateStation.VerifyCurrent(desktop);
+                    var profile = Path.Combine(Path.GetTempPath(), "Firefox-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(profile);
+                    File.WriteAllText(Path.Combine(profile, "user.js"), FirefoxPreferences(route.Port), Wire.Utf8);
+                    firefox = new FirefoxTransport(desktop, profile, AllowedRequest);
+                    route.Bind((a,b) => firefox.Owns(a,b,false));
+                    var tab = FirefoxTab();
+                    context = (string)tab["context"];
+                    firefox.Command("browsingContext.setViewport", new { context, viewport = new { width = 1152, height = 800 }, devicePixelRatio = 1 });
+                    firefox.Command("browser.setDownloadBehavior", new { downloadBehavior = new { type = "denied" } });
+                    firefox.Command("session.subscribe", new { events = new[] { "network.beforeRequestSent" } });
+                    firefox.Command("network.addIntercept", new { phases = new[] { "beforeRequestSent" } });
+                }
+                else
+                {
+                    chromium = new BrowserProtocol(startup, engine == "chrome", route.Port);
+                    route.Bind((a,b) => FirefoxTransport.VerifySocket(a, b, chromium.Owns));
+                }
+                startup.ThrowIfCancellationRequested();
+                Open(0);
+                startup.ThrowIfCancellationRequested();
+            }
+            catch { Dispose(); throw; }
+        }
+
+        private static string FirefoxPreferences(int port)
+        {
+            // Only in the disposable profile. Use the browser's normal sandbox, CSP and TLS verifier.
+            var prefs = new Map {
+                // This task uses one tab. Don't prewarm spare content processes
+                // for future tabs. Keep Firefox's normal site isolation.
+                {"dom.ipc.processPrelaunch.enabled",false},
+                {"browser.shell.checkDefaultBrowser",false},{"browser.startup.page",0},{"browser.startup.homepage","about:blank"},
+                {"browser.startup.firstrunSkipsHomepage",true},{"network.proxy.type",1},
+                {"network.proxy.http","127.0.0.1"},{"network.proxy.http_port",port},
+                {"network.proxy.ssl","127.0.0.1"},{"network.proxy.ssl_port",port},
+                {"network.proxy.no_proxies_on",""},{"network.trr.mode",5},{"network.dns.disablePrefetch",true},
+                {"network.prefetch-next",false},{"network.predictor.enabled",false},{"network.http.speculative-parallel-limit",0},
+                {"network.http.http3.enable",false},{"network.captive-portal-service.enabled",false},{"network.connectivity-service.enabled",false},
+                {"media.peerconnection.enabled",false},{"media.navigator.enabled",false},{"media.volume_scale","0.0"},
+                {"geo.enabled",false},{"dom.webnotifications.enabled",false},{"dom.push.enabled",false},
+                {"permissions.default.camera",2},{"permissions.default.microphone",2},{"permissions.default.geo",2},
+                {"browser.formfill.enable",false},{"signon.rememberSignons",false},{"signon.autofillForms",false},
+                {"app.normandy.enabled",false},{"datareporting.policy.dataSubmissionEnabled",false},{"toolkit.telemetry.enabled",false},
+                {"browser.tabs.warnOnClose",false},{"browser.newtabpage.enabled",false},{"browser.tabs.loadDivertedInBackground",false},
+                {"browser.link.open_newwindow",1},{"browser.link.open_newwindow.restriction",0}
+            };
+            return String.Join("\n", prefs.Select(p => "user_pref(" + Wire.Encode(p.Key) + "," + Wire.Encode(p.Value) + ");")) + "\n";
+        }
+
+        private bool AllowedRequest(string url)
+        {
+            return url == "about:blank" || url == demo && hosts.Length == 0 ||
+                url.StartsWith("data:image/", StringComparison.Ordinal) || route.Permitted(url);
+        }
+
+        private Map FirefoxTab()
+        {
+            var items = (object[])firefox.Command("browsingContext.getTree", new { maxDepth = 0 })["contexts"];
+            foreach (Map item in items)
+                if (context == null || Equals(item["context"], context)) return item;
+            throw new LiveFailure("browser");
+        }
+
+        private Map ChromeFrame()
+        {
+            return (Map)((Map)chromium.Call("Page.getFrameTree", new { })["frameTree"])["frame"];
+        }
+
+        private string CheckLocation()
+        {
+            if (!Valid || loaded == null) throw new LiveFailure("navigation");
+            var data = firefox == null ? ChromeFrame() : FirefoxTab();
+            string url = data["url"] as string;
+            if (Wire.Field(data, "unreachableUrl") != null) throw new LiveFailure("navigation");
+            if (hosts.Length == 0 && url == demo) return "离线实验页";
+            if (!route.Permitted(url)) throw new LiveFailure("scope");
+            return new Uri(url).IdnHost;
+        }
+
+        public void Open(int index)
+        {
+            if (index < 0 || index >= Math.Max(1, route.Sites.Length)) throw new LiveFailure("scope");
+            var url = hosts.Length == 0 ? demo : route.Sites[index].AbsoluteUri;
+            ids.Clear();
+            loaded = null;
+            if (firefox != null)
+                firefox.Command("browsingContext.navigate", new { context, url, wait = "interactive" }, 14500);
+            else
+            {
+                var response = chromium.Call("Page.navigate", new { url });
+                if (Wire.Field(response, "errorText") != null || Equals(Wire.Field(response, "isDownload"), true))
+                    throw new LiveFailure("navigation");
+                string loader = Wire.Field(response, "loaderId") as string;
+                var sw = Stopwatch.StartNew();
+                for (;;)
+                {
+                    var f = ChromeFrame();
+                    if ((loader == null || Equals(Wire.Field(f, "loaderId"), loader)) &&
+                        !Equals(f["url"], "about:blank") && chromium.Evaluate("document.readyState") != "loading") break;
+                    if (sw.ElapsedMilliseconds > 9000) throw new LiveFailure("navigation");
+                    Thread.Sleep(50);
+                }
+            }
+            loaded = url;
+            try { CheckLocation(); }
+            catch { loaded = null; throw; }
+        }
+
+        // Pass opaque strings in the protocol's argument array, never splice them into a script.
+        private string Script(string function, params string[] args)
+        {
+            Map result;
+            if (firefox != null)
+            {
+                var payload = new { functionDeclaration = function, target = new { context, sandbox = "LightSpace" },
+                    awaitPromise = true, arguments = Array.ConvertAll(args, arg => new { type = "string", value = arg }) };
+                var data = firefox.Command("script.callFunction", payload);
+                if (!Equals(data["type"], "success")) throw new LiveFailure("result");
+                result = (Map)data["result"];
+            }
+            else
+            {
+                var frame = ChromeFrame();
+                var world = chromium.Call("Page.createIsolatedWorld", new { frameId = (string)frame["id"], worldName = "LightSpace" });
+                var data = chromium.Call("Runtime.callFunctionOn", new {
+                    functionDeclaration = function, executionContextId = world["executionContextId"],
+                    returnByValue = true, awaitPromise = true, arguments = Array.ConvertAll(args, arg => new { value = arg })
+                });
+                if (data.ContainsKey("exceptionDetails")) throw new LiveFailure("result");
+                result = (Map)data["result"];
+            }
+            if (!Equals(Wire.Field(result, "type"), "string")) throw new LiveFailure("result");
+            return AgentProtocol.Text(Wire.Field(result, "value"), 256000);
+        }
+
+        public Map Inspect(int offset)
+        {
+            var host = CheckLocation();
+            ids.Clear();
+            var result = Wire.Decode(Script(Scan, Wire.Encode(hosts), offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            if (result == null || result.ContainsKey("error")) throw new LiveFailure("result");
+            result["site"] = host;
+            foreach (Map item in AgentProtocol.Items(result["controls"], LiveCommon.MaxControls))
+            {
+                var id = Guid.NewGuid().ToString("N");
+                ids.Add(id, new Target { Key = (string)item["key"], Action = (string)item["action"] });
+                item.Remove("key");
+                item["control_id"] = id;
+            }
+            if (CheckLocation() != host) { ids.Clear(); throw new LiveFailure("stale"); }
+            return result;
+        }
+
+        public void Act(string id, string action, string text)
+        {
+            Target target;
+            if (!ids.TryGetValue(id, out target) || target.Action != action) throw new LiveFailure("stale");
+            LiveCommon.CheckText(text);
+            CheckLocation();
+            ids.Clear();
+            string state = Script(Apply, target.Key, action, text, Wire.Encode(hosts));
+            if (state != "ok") throw new LiveFailure(state == "scope" ? "scope" : state == "stale" ? "stale" : "result");
+        }
+
+        public int Scroll(int percent)
+        {
+            if (percent < 0 || percent > 100) throw new LiveFailure("scope");
+            CheckLocation();
+            ids.Clear();
+            return Int32.Parse(Script(ScrollFn, percent.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        public Bitmap Capture()
+        {
+            var host = CheckLocation();
+            Map result = firefox != null
+                ? firefox.Command("browsingContext.captureScreenshot", new { context, origin = "viewport" })
+                : chromium.Call("Page.captureScreenshot", new { format = "png", fromSurface = true });
+            if (CheckLocation() != host) throw new LiveFailure("stale");
+            var bytes = AgentProtocol.Bytes(result["data"], 6 * 1024 * 1024);
+            using (var input = new MemoryStream(bytes))
+            using (var image = new Bitmap(input))
+            {
+                if (image.Size != new Size(1152, 800)) throw new LiveFailure("pixels");
+                return new Bitmap(image);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+            try { route.Dispose(); }
+            finally
+            {
+                if (firefox != null) firefox.Dispose();
+                if (chromium != null) chromium.Dispose();
+            }
+        }
+    }
+}

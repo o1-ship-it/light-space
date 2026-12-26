@@ -1,0 +1,45 @@
+# Generated binaries and build outputs
+*.exe
+*.dll
+*.pdb
+/dist/
+/bin/
+/obj/
+*.zip
+
+# Local settings and credentials
+.env
+.env.*
+!.env.example
+settings.xml
+*.tmp
+*.user
+*.suo
+.vs/
+
+# Captures saved inside this repository
+/截图/
+/Screenshots/
+/截图_*.png
+
+# Operating system files
+Thumbs.db
+Desktop.ini
+.DS_Store
+
+# Local development and task data
+/LightCapture/dist/
+/LightCapture/bin/
+/LightCapture/app.ico
+/LightCapture/截图/
+/LightCapture/截图_*.png
+/测试文件夹/
+/AGENTS.md
+*.log
+__pycache__/
+*.pyc
+*.pfx
+*.p12
+*.key
+*.pem
+/LightSpace-Task-*/

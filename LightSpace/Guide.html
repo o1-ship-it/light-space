@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file: data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>轻境 LightSpace · 本地验收指南</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;color:#162f37;background:#f3f6f8;line-height:1.75}
+body{margin:0}button,input{font:inherit}button,a,input,label{cursor:pointer}a{color:#006e5c;text-underline-offset:4px}
+header{background:#142f38;color:#fff}
+.wrap{max-width:1256px;padding:0 4vw;margin:0 auto}
+header .wrap,.row,.tools{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header .wrap{min-height:80px}.brand{display:flex;gap:12px;align-items:center;font-size:21px;font-weight:700}
+.brand span{font-size:15px;font-weight:400;color:#b9d7d6}.platform{font-size:14px;color:#c4d9dd}
+main{padding-block:clamp(28px,5vh,58px)}
+h1,h2,h3,p,figure{margin:0}h1{font-size:clamp(26px,3.4vw,40px);line-height:1.28;letter-spacing:.02em}h2{font-size:22px;line-height:1.45}
+p{color:#435e69}p.lead{margin-top:11px;font-size:16px}b{color:#13353c}
+.meter{min-width:144px;color:#086f5d;text-align:right;font-size:14px;font-weight:700}
+progress{display:block;appearance:none;background:#d9e5e5;border:none;width:100%;height:7px;border-radius:7px;overflow:hidden;margin-top:9px}
+progress::-webkit-progress-bar{background:#d9e5e5}progress::-webkit-progress-value{background:#078269}
+nav{display:flex;gap:7px;flex-wrap:wrap;margin:32px 0 18px}button{color:#3a5660;background:transparent;border:none;font-size:15px;padding:8px 15px;border-radius:9px}
+button:hover{background:#dcebe8}button[aria-pressed=true],button.primary{background:#087661;color:white}button.primary:hover{background:#07594c}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d28a20;outline-offset:4px}
+section{display:grid;grid-template-columns:minmax(295px,.84fr) minmax(0,1.43fr);gap:24px;align-items:center;background:white;border:1px solid #dbe4e8;border-radius:18px;padding:clamp(19px,2.5vw,35px)}
+section[hidden]{display:none}.copy{padding:6px 0}.num{font-size:13px;font-weight:700;color:#077763;letter-spacing:.08em;margin-bottom:8px}
+ol{padding-left:1.5em;color:#385360;margin:16px 0 22px;font-size:15px}li{margin:9px 0;line-height:1.85}li::marker{color:#087661;font-weight:700}
+label{display:flex;gap:12px;align-items:flex-start;padding:13px 15px;background:#e7f4f0;font-size:14px;border-radius:10px;color:#07594c}
+input{width:18px;height:18px;accent-color:#087661;margin:3px 0 0;flex-shrink:0}
+figure{min-width:0;text-align:center}figure a{display:block}img{display:block;width:100%;height:auto;border:1px solid #dbe4e8;border-radius:9px}
+figcaption{font-size:12px;color:#596e77;margin-top:9px}.tools{margin:20px 0 33px}.tools .group{display:flex;gap:8px}.tools a,footer{font-size:14px}
+aside{display:grid;grid-template-columns:1fr 1fr;gap:24px;border-top:1px solid #d4dfe2;padding-top:25px}
+aside p{font-size:14px;line-height:1.95}h3{font-size:16px;margin-bottom:7px}
+footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f79}
+@media(max-width:850px){section{grid-template-columns:1fr}.platform,.brand span{font-size:12px}aside{grid-template-columns:1fr}.row{align-items:flex-start;flex-direction:column}.meter{width:100%;text-align:left}header .wrap{min-height:65px}nav{margin-top:24px}button{padding:7px 12px}}
+@media(max-width:510px){.platform{display:none}.tools{flex-wrap:wrap}.brand{font-size:18px}nav{gap:3px}button{font-size:14px}label{padding:12px}}
+@media print{section[hidden],section{display:grid;break-inside:avoid;margin:12px 0;grid-template-columns:1fr 1.1fr}nav,.tools,.meter{display:none}header{color:#142f38;background:white}main{padding:0}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<div class="brand"><svg width="38" height="38" viewBox="0 0 24 24" fill="#73e1bd" aria-hidden="true"><path opacity=".52" d="M3 8 12 3 21 8 12 13Z"/><path d="M3 10 11 14.4 11 22 3 17.4ZM13 14.4 21 10 21 13.6 13 18ZM13 19.6 21 15.2 21 17.5 13 22Z"/></svg>轻境 <span>LightSpace</span></div>
+<div class="platform">本地验收版 0.4.0　/　Windows x64</div>
+</div></header>
+<main class="wrap">
+<div class="row" style="padding-top:32px">
+<div><h1>让 Codex 用独立账户查书</h1><p class="lead">用普通权限打开 <b>轻境.exe</b>。前四步体验 Firefox 后台工作。也可跳到便笺、文件或应用单独试用。</p></div>
+<div class="meter"><span id="count" aria-live="polite">已核对 0 / 15</span><progress id="meter" value="0" max="15" aria-label="验收进度"></progress></div>
+</div>
+<nav id="steps" aria-label="验收步骤"></nav>
+<section data-name="浏览器">
+<div class="copy"><div class="num">01　/　选择执行账户</div><h2>先用独立账户试一次</h2><ol>
+<li>打开「后台浏览器」，选择 <b>Firefox · 独立账户</b>。首次配置请先看 <a href="README.md">账户说明</a>。已绑定的电脑无需重复设置。</li>
+<li>保持网址空白，启动离线示例。Firefox 需要安装在 Program Files。</li>
+<li>如果手动改选 Chrome 或 Edge，将使用当前账户。三种浏览器都使用临时配置。</li></ol>
+<label><input type="checkbox">我选择了独立账户，网址留空。</label></div>
+<figure><a href="Preview/19-browser-pick.png" target="_blank" rel="noopener"><img alt="后台浏览器的账户和网址设置" src="Preview/19-browser-pick.png"></a><figcaption>首选 Firefox · 不会自动换用当前账户</figcaption></figure>
+</section>
+<section data-name="城市书架">
+<div class="copy"><div class="num">02　/　预览网页</div><h2>确认有三本书</h2><ol>
+<li>核对标题旁的绿色标记与浏览器名称。下方是本次浏览器的网页视口，可以单击放大。</li>
+<li>离线示例不需要账号或网络。不要在测试中输入个人资料。</li>
+<li>下一步可交给 Codex。想自己试，可点「操作控件」，先填写「杭州」，再从新清单调用「查找」。</li></ol>
+<label><input type="checkbox">我看到了独立账户标记和三本书。</label></div>
+<figure><a href="Preview/20-browser.png" target="_blank" rel="noopener"><img alt="Firefox 渲染的城市书架和三本书" src="Preview/20-browser.png"></a><figcaption>真实浏览器页面 · 使用独立的临时配置</figcaption></figure>
+</section>
+<section data-name="申请权限">
+<div class="copy"><div class="num">03　/　只授权本次操作</div><h2>核对权限和时长</h2><ol>
+<li>保持本机体验助手断开。在已接入新版 light_space 的 Codex 对话里发送下句。</li>
+<li><b>只用 light_space。要求独立账户，申请两分钟后台浏览器读取、操作控件和一张图。给我核对码，等我批准后在城市书架填写杭州，调用查找，回读书名并取图确认，最后断开助手。</b></li>
+<li>核对连接码，确认只给出所需三项权限和两分钟时限，再批准。</li></ol>
+<label><input type="checkbox">已确认本次连接码和权限。</label></div>
+<figure><a href="Preview/21-browser-approval.png" target="_blank" rel="noopener"><img alt="独立账户浏览器任务的限时权限申请" src="Preview/21-browser-approval.png"></a><figcaption>图中核对码已失效 · 申请可以缩减或拒绝</figcaption></figure>
+</section>
+<section data-name="查看结果">
+<div class="copy"><div class="num">04　/　复核并停止</div><h2>只剩《西湖边的手记》</h2><ol>
+<li>回到工作台，核对画面中的「杭州」和「1 本」。点画面放大，在标题栏确认执行账户。勾选「每 2 秒观察」后，大图会跟随工作台更新，取消勾选可定格。「刷新」仅取图。「回起始页」可以重新显示三本书。</li>
+<li>需要接管时，点「暂停助手」。撤销读取后，依赖它的控件操作权限也会消失。</li>
+<li>撤销连接会断开助手，任务仍在本机运行。保存需要的图后点「立即停止」。</li></ol>
+<label><input type="checkbox">看到了正确结果，并结束本次浏览器任务。</label></div>
+<figure><a href="Preview/22-browser-updated.png" target="_blank" rel="noopener"><img alt="查找杭州后页面只显示西湖边的手记" src="Preview/22-browser-updated.png"></a><figcaption>表单在浏览器内执行 · 无需系统鼠标和键盘</figcaption></figure>
+</section>
+<section data-name="独立便笺">
+<div class="copy"><div class="num">05　/　选择身份</div><h2>从「后台便笺」卡片开始</h2><ol>
+<li>选择<b>后台便笺</b>，填写一段示例文字。确认勾选<b>使用独立账户 LightSpaceAgent</b>，点「启动任务」。</li>
+<li>检查标题旁的绿色身份标记。便笺运行在专用后台桌面，预览来自它实际绘制的画布。</li>
+<li>已配置过账户就无需再次设置。未配置时，先看 <a href="README.md">账户说明</a>。「快速体验」使用当前账户。</li></ol>
+<label><input type="checkbox">标题旁显示「独立账户 · LightSpaceAgent」。</label></div>
+<figure><a href="Preview/14-agent-note.png" target="_blank" rel="noopener"><img alt="轻境独立账户任务与后台便笺的预览" src="Preview/14-agent-note.png"></a><figcaption>独立标准账户下的便笺 · 图中仅含模拟内容</figcaption></figure>
+</section>
+<section data-name="Codex 申请">
+<div class="copy"><div class="num">06　/　核对申请</div><h2>授权两分钟</h2><ol>
+<li>保持本机体验助手断开。在已接入新版 MCP 的 Codex 中粘贴下方指令。</li>
+<li><b>只用 light_space。要求独立账户，申请 2 分钟单张取图和便笺读写。给我连接码，等我批准后取一帧，把正文改成“你好，轻境！”，读回核对并断开。</b></li>
+<li>点击「核对并授权」，核对连接码、用途、仅限一张和授权时长。确认「仅限独立账户」后再批准。</li></ol>
+<label><input type="checkbox">批准前没有向客户端交付画面或正文。</label></div>
+<figure><a href="Preview/15-agent-approve.png" target="_blank" rel="noopener"><img alt="限独立账户、一次画面与两分钟读写的申请" src="Preview/15-agent-approve.png"></a><figcaption>测试连接码已作废 · 以本次申请为准，可减少权限或缩短时长</figcaption></figure>
+</section>
+<section data-name="核对结果">
+<div class="copy"><div class="num">07　/　确认结果</div><h2>对照正文与本机预览</h2><ol>
+<li>回到工作台。核对新正文和画面时间。任务结束前可在本机点击「刷新」或「另存文本」。</li>
+<li>助手断开后，便笺仍可在本机编辑。助手若想再读或取图，必须重新申请。</li>
+<li>保存需要的内容后，点击<b>立即停止</b>。轻境会停止本次任务进程，清理专用临时目录，保留标准账户。</li></ol>
+<label><input type="checkbox">我确认了结果，停止后已回到工作台。</label></div>
+<figure><a href="Preview/16-agent-updated.png" target="_blank" rel="noopener"><img alt="经轻境 MCP 更新后，便笺画布显示了新的中文内容" src="Preview/16-agent-updated.png"></a><figcaption>真实隔离测试中的更新效果 · 测试语句与上一步示例略有不同</figcaption></figure>
+</section>
+<section data-name="工作台">
+<div class="copy"><div class="num">08　/　当前账户</div><h2>从三分钟体验开始</h2>
+<ol><li>点击工作台右上方的<b>快速体验</b>，使用自带的「本周计划」。</li>
+<li>观察任务剩余时间。打开任务后，助手还没有访问权限。</li>
+<li>日常截图仍可通过左下方的<b>打开轻截图</b>单独使用。此项不需要在验收时启动。</li></ol>
+<label><input type="checkbox">我看到了示例便笺和「当前账户」标记。</label></div>
+<figure><a href="Preview/01-home.png" target="_blank" rel="noopener"><img alt="轻境工作台的六种任务" src="Preview/01-home.png"></a><figcaption>工作台实拍 · 点击图片可查看原图</figcaption></figure>
+</section>
+<section data-name="后台便笺">
+<div class="copy"><div class="num">09　/　预览</div><h2>核对后台画面</h2><ol>
+<li>点击预览，在<b>适合窗口</b>和<b>实际大小</b>间切换。保存使用已显示的这一帧。</li>
+<li>返回工作台，点击<b>编辑便笺</b>，修改一行示例内容，确认预览同步更新。</li>
+<li>需要保留内容时，用<b>保存图片</b>或<b>另存文本</b>创建新文件。</li></ol>
+<label><input type="checkbox">我能在本机看到已更新的便笺。</label></div>
+<figure><a href="Preview/02-note.png" target="_blank" rel="noopener"><img alt="非输入桌面上的便笺与画面时间" src="Preview/02-note.png"></a><figcaption>独立 Win32 桌面上的便笺 · 本地预览</figcaption></figure>
+</section>
+<section data-name="授权与撤销">
+<div class="copy"><div class="num">10　/　权限边界</div><h2>只给助手一张图</h2><ol>
+<li>进入<b>连接授权</b>，点下方的<b>发起申请</b>。在你自己的界面核对两处连接码。</li>
+<li>只勾选<b>获取画面</b>和<b>仅限一张</b>，点击<b>批准授权</b>。连续尝试两次取图，只有第一张能交付。</li>
+<li>再授权读取，试一次<b>暂停助手</b>、<b>恢复助手</b>和<b>撤销连接</b>。最后停止便笺任务。</li></ol>
+<label><input type="checkbox">第二次取图被拒绝，撤销后本地任务仍可用。</label></div>
+<figure><a href="Preview/03-authorize.png" target="_blank" rel="noopener"><img alt="一次性截图权限及本机核对码示例" src="Preview/03-authorize.png"></a><figcaption>图中的测试连接码已作废 · 请核对自己界面里的码</figcaption></figure>
+</section>
+<section data-name="文件整理">
+<div class="copy"><div class="num">11　/　受限文件任务</div><h2>审阅后再另存</h2><ol>
+<li>新建文件整理任务。保留两个内置示例，允许在临时结果区新建文本。</li>
+<li>在连接页再次申请，勾选读取文件和新建结果。批准后试读文件并点<b>试建结果</b>。</li>
+<li>回到工作台，选中带「结果」标记的文件。审阅后点<b>另存结果</b>，再停止任务。</li></ol>
+<label><input type="checkbox">结果经过我手动另存，输入原件保持不变。</label></div>
+<figure><a href="Preview/17-agent-files.png" target="_blank" rel="noopener"><img alt="独立账户下两份内置输入和一份待审阅的模拟结果" src="Preview/17-agent-files.png"></a><figcaption>独立标准账户中的受限文件任务 · 仅使用虚构样本</figcaption></figure>
+</section>
+<section data-name="资料阅读">
+<div class="copy"><div class="num">12　/　静态资料</div><h2>先离线翻两篇文章</h2><ol>
+<li>新建资料阅读任务，地址留空。用右下角箭头换到第二篇，确认正文变化。</li>
+<li>独立账户使用轻境原生排版。当前账户使用单独的 Edge 配置。两者默认直连。只在信任现有本机代理时为本次任务勾选使用。</li>
+<li>可分别授权正文、画面和翻阅。联网时仅填写可公开、无需登录的 HTTPS 文章地址。</li></ol>
+<label><input type="checkbox">已看到两篇不同的文章，日常浏览器不受影响。</label></div>
+<figure><a href="Preview/18-agent-reader.png" target="_blank" rel="noopener"><img alt="独立标准账户的原生静态阅读器与翻页功能" src="Preview/18-agent-reader.png"></a><figcaption>独立账户的静态正文预览 · 无需打开日常浏览器</figcaption></figure>
+</section>
+<section data-name="窗口观察">
+<div class="copy"><div class="num">13　/　当前账户</div><h2>只观察选中的窗口</h2><ol>
+<li>自行准备一扇无敏感内容的测试窗口。选择<b>窗口观察</b>，根据标题、进程、位置和编号选中它。</li>
+<li>让另一扇窗口挡住目标，点<b>刷新</b>。核对预览中的标记。若无法确认画面，请更换测试应用。</li>
+<li>试用每 2 秒观察，随后<b>立即停止</b>。确认原应用仍在，查看操作记录。</li></ol>
+<label><input type="checkbox">预览来自所选窗口，停止共享后原应用仍可用。</label></div>
+<figure><a href="Preview/08-window.png" target="_blank" rel="noopener"><img alt="窗口 A 被同名窗口 B 遮挡时的取图结果" src="Preview/08-window.png"></a><figcaption>自建同名窗口 A 与 B 完全重叠 · PrintWindow 返回 A</figcaption></figure>
+</section>
+<section data-name="后台应用">
+<div class="copy"><div class="num">14　/　当前账户兼容模式</div><h2>操作独立的程序窗口</h2><ol>
+<li>打开「后台应用」，选择「便笺排版实验」。应用在当前账户的独立桌面运行，仍保留当前用户的文件权限。</li>
+<li>点「操作控件」，选中便笺内容，填写「来自轻境后台桌面的问候」，点「替换文字」。</li>
+<li>再次打开清单，选择「生成预览」并执行。不要在测试中打开私人文档或启动不可信程序。</li></ol>
+<label><input type="checkbox">已分别完成填写和调用。</label></div>
+<figure><a href="Preview/24-controls.png" target="_blank" rel="noopener"><img alt="经典程序的控件列表和纯文本输入框" src="Preview/24-controls.png"></a><figcaption>每次只执行一项 · 操作前重新读取控件</figcaption></figure>
+</section>
+<section data-name="窗口结果">
+<div class="copy"><div class="num">15　/　核实窗口画面</div><h2>检查排版预览</h2><ol>
+<li>核对程序实际显示的文字。点击「每 2 秒观察」可临时刷新本机预览。</li>
+<li>停止此任务后也可试「字符映射表」。字体查看器示例只开放查看。</li>
+<li>有些经典程序不提供可用控件或画面。无法确认时会报错，不会切回桌面操作。</li></ol>
+<label><input type="checkbox">我核对了程序结果，并点了立即停止。</label></div>
+<figure><a href="Preview/25-application-updated.png" target="_blank" rel="noopener"><img alt="便笺排版实验重新生成的预览" src="Preview/25-application-updated.png"></a><figcaption>普通 Windows 窗口 · 从新启动的主窗口取图</figcaption></figure>
+</section>
+<div class="tools"><button id="reset" type="button">清空本页勾选</button><div class="group"><button id="back" type="button">上一步</button><button id="next" type="button" class="primary">下一步　→</button></div></div>
+<aside><div><h3>什么时候需要停止任务？</h3><p>暂停会拒绝助手的新操作。撤销连接会收回本次授权。要结束执行器并释放句柄，请立即停止任务。停止和到期会清空未另存的结果，已经交付的内容无法追回。</p></div>
+<div><h3>怎样接收 Codex 申请？</h3><p>先启动任务，保持本机体验助手断开。请 Codex 用 light_space 推送申请。在「核对并授权」检查权限和时长。助手授权到期后，本机任务可继续到自身时限。其他终端、插件和旧轻截图仍保留原权限。</p></div></aside>
+<footer><a href="README.md">使用说明</a><a href="MCP.md">MCP 接入</a><span>仅在此页勾选进度，刷新后重置。示例图来自隔离测试。</span></footer>
+</main>
+<script>
+const sections=Array.from(document.querySelectorAll("section"));
+const checks=Array.from(document.querySelectorAll("input"));
+const byId=id=>document.getElementById(id);
+let current=0;
+const buttons=sections.map((s,i)=>{
+ const b=document.createElement('button');
+ b.type="button";b.textContent=s.dataset.name;
+ b.addEventListener("click",()=>display(i));byId("steps").appendChild(b);return b;
+});
+function display(n){
+ current=(n+sections.length)%sections.length;
+ sections.forEach((s,i)=>{s.hidden=i!==current;buttons[i].setAttribute("aria-pressed",String(i===current));});
+ byId("next").textContent=current===sections.length-1?"回到第一步":"下一步　→";
+ byId("back").disabled=current===0;
+ byId("back").style.opacity=current===0?".36":"1";
+}
+function update(){
+ const count=checks.filter(c=>c.checked).length;
+ byId("count").textContent=count===checks.length?"已完成 "+checks.length+" 项核对":"已核对 "+count+" / "+checks.length;
+ byId("meter").value=count;
+}
+byId("back").onclick=()=>display(current-1);
+byId("next").onclick=()=>display(current+1);
+byId("reset").onclick=()=>{checks.forEach(c=>c.checked=false);update();display(0);};
+checks.forEach(c=>c.onchange=update);display(0);update();
+</script>
+</body>
+</html>
