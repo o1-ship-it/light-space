@@ -83,6 +83,7 @@ namespace LightSpace
         {
             PrivateStation.VerifyCurrent(station);
             string exe = Path.Combine(Environment.SystemDirectory, map ? "charmap.exe" : "fontview.exe");
+            if (ApplicationChannel.Running(exe)) throw new InvalidOperationException("Sample already running.");
             string args = map ? "" : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"Fonts\arial.ttf");
             var group = DesktopNative.NewJob(true);
             DesktopNative.Child app = new DesktopNative.Child();
@@ -109,7 +110,7 @@ namespace LightSpace
                 if (!GetWindowRect(target, out r)) throw new InvalidDataException();
                 int width = r.Right - r.X, height = r.Bottom - r.Y;
                 if (width <= 0 || height <= 0 || (long)width * height > 2400000) throw new InvalidDataException();
-                foreach (uint flag in new uint[] { 2, 0 })
+                foreach (uint flag in new uint[] { 2, 0, 3, 1 })
                 using (var pixels = new Bitmap(width,height,PixelFormat.Format32bppRgb))
                 {
                     const int marker = 0xe600e4;

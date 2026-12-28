@@ -118,7 +118,11 @@ namespace LightSpace
             job = DesktopNative.NewJob(true);
             try
             {
+#if WINDOWED_FIREFOX
+                string args = "-no-remote -new-instance -wait-for-browser -profile \"" + profile +
+#else
                 string args = "-no-remote -new-instance -wait-for-browser -headless -profile \"" + profile +
+#endif
                     "\" -window-size 1152,800 --remote-debugging-port 0 about:blank";
                 process = DesktopNative.LaunchChild(job, executable, args, desktop, Path.GetTempPath(), null).process;
                 string config = Path.Combine(profile, "WebDriverBiDiServer.json");
@@ -161,9 +165,52 @@ namespace LightSpace
                     !String.Equals(profile, (string)capabilities["moz:profile"], StringComparison.OrdinalIgnoreCase))
                     throw new LiveFailure("port");
                 PrivateStation.VerifyCurrent(desktop);
+#if WINDOWED_FIREFOX
+                if (!Equals(Wire.Field(capabilities, "moz:headless"), false)) throw new LiveFailure("launch");
+                RequireBrowserWindow((int)capabilities["moz:processID"]);
+#endif
             }
             catch { Dispose(); throw; }
         }
+
+#if WINDOWED_FIREFOX
+        // BiDi provides the page. A window on a noninteractive station need not be
+        // visible, and having an HWND does not prove that its content rendered.
+        private delegate bool Visitor(IntPtr hwnd, IntPtr data);
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ClientArea { internal int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] private static extern bool EnumDesktopWindows(IntPtr desk, Visitor visit, IntPtr data);
+        [DllImport("user32.dll")] private static extern bool GetClientRect(IntPtr hwnd, out ClientArea bounds);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        private static extern int GetClassName(IntPtr hwnd, StringBuilder name, int length);
+
+        private void RequireBrowserWindow(int pid)
+        {
+            var timer = Stopwatch.StartNew();
+            while (timer.ElapsedMilliseconds < 5500 && DesktopNative.WaitForSingleObject(process, 0) == 258)
+            {
+                PrivateStation.VerifyCurrent(desktop);
+                IntPtr desk = DesktopNative.GetThreadDesktop(DesktopNative.GetCurrentThreadId());
+                // A null desktop would make EnumDesktopWindows use the current input desktop.
+                if (desk == IntPtr.Zero) throw new LiveFailure("window");
+                bool found = false;
+                EnumDesktopWindows(desk, delegate(IntPtr hwnd, IntPtr unused)
+                {
+                    uint owner;
+                    if (DesktopNative.GetWindowThreadProcessId(hwnd, out owner) == 0 || owner != pid) return true;
+                    var name = new StringBuilder(100);
+                    ClientArea area;
+                    found = GetClassName(hwnd, name, name.Capacity) > 0 && name.ToString() == "MozillaWindowClass" &&
+                        GetClientRect(hwnd, out area) && area.Right - area.Left >= 640 && area.Bottom - area.Top >= 400;
+                    return !found;
+                }, IntPtr.Zero);
+                bool member;
+                if (found && IsMember(pid, out member) && member) return;
+                Thread.Sleep(80);
+            }
+            throw new LiveFailure("window");
+        }
+#endif
 
         private async Task Send(int id, string method, object body)
         {

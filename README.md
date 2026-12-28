@@ -1,24 +1,77 @@
 # 轻境 LightSpace
 
-**让 AI 在自己的 Windows 标准账户里用 Firefox，留下你的鼠标、键盘和前台窗口。**
+**在独立的 Windows 标准账户里运行桌面应用、使用 Firefox、编译程序和整理报告，保留自己的前台窗口。**
 
-LightSpace 是一个面向 MCP 客户端的 Windows 后台工作台。你先选任务和可访问的内容，再核对助手申请的权限和时间。助手可以在独立的 Firefox 里读取页面、填写输入框、调用按钮和截取视口。你可以放大预览、暂停助手、撤销授权或结束任务。
+LightSpace 是一个面向 MCP 客户端的 Windows 后台工作台。可以查看同一任务的多个窗口，用控件填写和选择，按需批准指针、按键或菜单。你先选任务和可访问的内容，再核对助手申请的权限和时间。助手可以在独立的 Firefox 里读取页面、填写输入框、调用按钮和截取视口。你可以放大预览、暂停助手、撤销授权或结束任务。
 
-Windows x64 · .NET Framework 4.8 · 源码预览 0.4.0 · [MIT](LICENSE)
+Windows x64 · .NET Framework 4.8 · 源码预览 0.9.0 · [MIT](LICENSE)
 
-[使用手册](LightSpace/README.md) · [MCP 接入与 22 个工具](LightSpace/MCP.md) · [开发与验证](DEVELOPMENT.md) · [原版轻截图](https://github.com/o1-ship-it/light-capture)
+[后台应用与兼容范围](LightSpace/Applications.md) · [实验室与课程示例](LightSpace/Lab.md) · [使用手册](LightSpace/README.md) · [MCP 接入与 34 个工具](LightSpace/MCP.md) · [开发与验证](DEVELOPMENT.md) · [原版轻截图](https://github.com/o1-ship-it/light-capture)
+
+## 从对话选择运行方式
+
+| 运行方式 | 适合的需求 | 权限边界 |
+| --- | --- | --- |
+| 独立账户（优先） | 新开后台应用或 Firefox | 由 LightSpaceAgent 运行，保留 Windows 授予该账户的权限 |
+| 同账户后台（主动选择） | 独立账户下不兼容的可信应用，或 Chrome、Edge | 使用你的文件与网络权限。隐藏桌面只分开窗口 |
+| 共享已有窗口 | 对已打开的程序读取、截图或操作 | 你在本机指定一个窗口，授权按项申请。停止共享保留原程序 |
+
+可以说“只用 light_space，在独立账户打开实验编辑器，先读取内容”，或“这次允许同账户后台打开实验编辑器，先申请截图”。也可以说“申请共享已有窗口，由我选定，只看一张图”。助手需要展示用途、核对码、权限和时长。追加权限需在原任务再次批准。失败时禁止自动换账户、改截桌面或操作前台。
+
+这是本地开发版本。[配对实验与限制](acceptance/VALIDATION.md)记录了同一程序在两种账户下的差异。独立账户使用 WinSta0 仅限受控实验。
+
+![独立账户运行图形工作台，后台预览和操作控件均在轻境中](LightSpace/Preview/32-app-board.png)
+
+## 交付标准
+
+当前源码为开发预览，尚未通过独立验收。详见[验收契约](acceptance/CONTRACT.md)、[未结要求](acceptance/requirements.json)和[验证结果与限制](acceptance/VALIDATION.md)。
+
+## 从对话发起任务
+
+> 只用 light_space，在独立账户启动“便笺排版实验”（app_name，prepare=true，require_agent=true）。先申请读权限，读出便笺后，在同一任务追加操作权限，获批后填入“你好，轻境！”并生成预览。每次告诉我核对码并等待轻境内批准，自动继续。核对结果后撤销连接。
+
+第一次收到申请，打开托盘中的轻境，核对程序名称、运行账户、权限和时长，点「批准并启动」。第二次会收到新的核对码。「待授权」显示新增项。拒绝新增会保留原权限。批准变更不会重启应用或延长原来的截止时间。每次申请最多等 120 秒。助手调用等待接口时，批准后即可继续。如果客户端已结束本轮对话，仍需发「继续」。请以目标程序的反馈核实结果。
+
+[图解步骤](LightSpace/Guide.html) · [应用库和共享窗口](LightSpace/Applications.md) · [调用说明](LightSpace/MCP.md)
+
+## 手动选择目标的兼容流程
+
+已接入本版 `light_space` 时，可以直接说「用 light_space 在后台查找杭州的书名，填进便笺排版实验，只用独立账户」。助手以 `prepare=true` 申请，轻境未打开时按需在托盘等待。双击托盘图标，先选目标，核对连接码、权限和时长后分别批准。助手不能直接决定在本机启动哪个程序。详见 [MCP 使用说明](LightSpace/MCP.md)。
+
+## 组合使用浏览器和应用
+
+点左侧「浏览器＋应用」，先选独立账户 Firefox，再选便笺排版实验。分别批准读取和操作控件，助手可以在浏览器里查找书名，再填入应用。每次调用都按已授权的任务 ID 路由。人可以单独暂停、撤销或停止其中一边。详见[图解指南](LightSpace/Guide.html)。
+
+![浏览器保持运行，应用显示查到的书名](LightSpace/Preview/44-combined-result.png)
+
+## 后台应用开发自检
+
+[操作图解](LightSpace/Guide.html)提供一段可直接发给 Codex 的指令。试用内置图形工作台即可核对两个同名窗口、子进程、编辑结果和权限撤销。
+
+打开「后台应用」，保留 **图形工作台** 和 **使用独立账户 LightSpaceAgent**。勾选「允许画面操作（点击、拖动、滚动）」，启动后点「画面操作」，拖动节点 A，再点「执行一次」。通过「操作控件」分别打开详情 A、B，在「切换窗口」里按编号与主进程、子进程区分同名窗口。试用无需连接 AI。可对照[操作图解](LightSpace/Guide.html)。
+
+`light_space` 另需本人批准每次连接。指针支持移动、单击、双击、右击、拖动及水平和垂直滚动。标准菜单和受限按键独立授权。控件位置示意能辅助定位同名项。默认关闭画面操作。读取与操作只对本次任务内可验证的窗口生效。不会在取图失败时改截桌面。
+
+![同一任务的窗口总览，可区分主进程和子进程中的同名卡片](LightSpace/Preview/46-app-overview.png)
 
 ![独立账户 Firefox 在离线城市书架中查找杭州，显示一本匹配的书](LightSpace/Preview/22-browser-updated.png)
+
+## 用模拟数据试一次
+
+在已配置专用账户的电脑上打开「实验室 · 代码与报告」。用 Python 示例计算三次延迟的平均值，在「写报告」追加程序输出，生成可另存的 PDF、Word、Excel 或 PowerPoint。支持从 VS Code 导入和另存单文件。内置 Ping 统计示例只解析已有文字，不控制模拟器。
+
+程序可能联网，不能把标准账户当成恶意代码沙箱。助手提交的每份代码都需要本人再次审核。详见[实验室说明](LightSpace/Lab.md)。
 
 ## 先选执行身份
 
 | 任务 | 实际执行身份 | 可以做什么 |
 | --- | --- | --- |
+| 实验室 | 独立标准账户 `LightSpaceAgent` | Python、C、C++、Java、C# 单文件运行、材料正文提取和暂存报告 |
 | Firefox 后台浏览器 | 独立标准账户 `LightSpaceAgent` | 新建临时配置，运行网页脚本，读控件、填字、调用按钮、截图 |
 | 便笺、文本整理、资料阅读 | 配置后默认独立账户，可手动选当前账户 | 编辑便笺、处理选定文本的快照、阅读静态正文 |
 | Chrome、Edge | 当前账户 | 使用新的临时浏览器配置和后台桌面，不沿用日常登录或扩展 |
-| 后台应用 | 当前账户 | 新启动部分经典 Windows 程序，查看主窗口，操作部分标准控件 |
-| 窗口观察 | 当前账户 | 按临时编号读取本人选定的单个窗口，支持部分被遮挡窗口 |
+| 后台应用 | 默认独立账户，可手动选当前账户 | 启动可信程序，区分同名窗口，读写支持的控件。兼容的画布可按图点选或拖动 |
+| 窗口观察 | 当前账户 | 本人选择一扇窗口，支持遮挡取图，可单独允许读取、操作兼容控件 |
 
 独立账户的任务使用专用窗口站和非输入桌面。浏览器通过网页接口操作，不发送系统鼠标和键盘输入。Firefox 是无头浏览器，展示的是网页视口。目前尚不能在独立账户下可靠呈现任意桌面程序。要求独立身份的申请遇到当前账户任务会被拒绝。
 
@@ -29,12 +82,15 @@ Windows x64 · .NET Framework 4.8 · 源码预览 0.4.0 · [MIT](LICENSE)
 在 Windows x64 上安装 .NET Framework 4.8 后，从仓库根目录运行 Windows PowerShell。构建不下载依赖，也不会建立系统账户。
 
 ```powershell
+python -I -B .\LightSpace\Tools\PrepareLab.py --native
 powershell -NoProfile -ExecutionPolicy Bypass -File .\LightSpace\Build.ps1
 ```
 
-用普通用户权限打开 `dist\LightSpace-0.4.0\轻境.exe`。请保留同目录组件。打开同目录的 `Guide.html` 可离线查看图解。
+第一条命令按锁文件下载并校验便携工具包，只在项目的 `bin` 下构建。只需原有功能可跳过准备步骤。Java 需要本机 JDK 21。
 
-1. **先试独立账户。** 需要安装在 Program Files 的 Firefox。首次使用请阅读[账户配置与移除说明](LightSpace/README.md#独立账户首次使用)，由本人决定是否运行 `轻境账户.exe` 创建专用标准用户。已配置的电脑无需重复操作。不想创建账户时，可用「快速体验」试用当前账户便笺。
+用普通用户权限打开 `bin\LightSpace.local\LightSpace-0.9.0\轻境.exe`。请保留同目录组件。打开同目录的 `Guide.html` 可离线查看图解。
+
+1. **先试独立账户。** 浏览器示例需要安装在 Program Files 的 Firefox，实验室可单独用。首次使用请阅读[账户配置与移除说明](LightSpace/README.md#独立账户首次使用)，由本人决定是否运行 `轻境账户.exe` 创建专用标准用户。已配置的电脑无需重复操作。不想创建账户时，可用「快速体验」试用当前账户便笺。
 2. **启动离线网页。** 点「后台浏览器」，保留 Firefox，网址留空。核对绿色的「独立账户 · LightSpaceAgent」标记。点「操作控件」即可自己试填“杭州”，然后从新清单中调用“查找”。
 3. **接入助手。** 按 [MCP 接入说明](LightSpace/MCP.md#连接) 配置同目录的 `LightSpace.Mcp.exe`，参数为 `mcp`。在支持 MCP 的客户端中发送下面的指令。
 
@@ -44,7 +100,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\LightSpace\Build.ps1
 
 ## 适用范围
 
-- 每次一个任务、一个助手连接。取图、读取、控件操作、翻阅、写入与停止分别授权。控件操作还需要读取权限。
+- 浏览器和应用可以同时保留，每个任务各自批准一个助手连接。取图、读取、控件操作、翻阅、写入、程序提交与停止分别授权。控件操作还需要读取权限。
 - 联网时可手动指定最多 8 个公开 HTTPS 起始地址。允许范围覆盖对应主机名的路径，跨站资源可能加载失败。按钮可能提交真实数据。建议先用离线示例，不要输入密码、令牌或敏感资料。
 - 暂停可阻止新指令，已经发出的请求可能完成。撤销无法收回已交付的信息。需要结束相关进程时请停止任务。
 - 传统程序的后台渲染取决于应用本身。最小化、隐藏、受保护或无法确认画面的窗口可能被拒绝。取图失败不会改截整个桌面。
@@ -53,4 +109,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\LightSpace\Build.ps1
 
 [LightCapture](LightCapture/) 保留独立构建、全局热键、保存目录、指定窗口截图和原 MCP 接口。只需要截图时可继续使用 [light-capture](https://github.com/o1-ship-it/light-capture)。两个服务的授权范围相互独立。
 
-采用 [MIT License](LICENSE)，允许商用。分发时请保留版权、许可和[声明](NOTICE)。浏览器和 Windows 组件由使用者自行提供。
+采用 [MIT License](LICENSE)，允许商用。分发时请保留版权、许可和[声明](NOTICE)。第三方运行包保留各自许可证。浏览器、JDK 和 Windows 组件由使用者自行提供。

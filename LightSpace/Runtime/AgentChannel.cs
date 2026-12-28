@@ -24,7 +24,28 @@ namespace LightSpace
                 worker != null && worker.Alive && station.IsValid; }
         }
 
-        internal AgentChannel(CancellationToken startup, bool files = false)
+        private void CopyKit(string name, string destination, string expected)
+        {
+            string kit = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
+            if (expected.Length != 64 || !File.Exists(kit))
+                throw new InvalidOperationException("缺少实验运行包 " + name + "，请使用完整的轻境目录。");
+            using (var src = File.OpenRead(kit))
+            using (var hash = System.Security.Cryptography.SHA256.Create())
+            {
+                if (BitConverter.ToString(hash.ComputeHash(src)).Replace("-", "") != expected)
+                    throw new InvalidOperationException("运行包与此版本不匹配，已拒绝启动。");
+                src.Position = 0;
+                using (var dst = new FileStream(Path.Combine(folder.Root, destination), FileMode.CreateNew, FileAccess.Write))
+                    src.CopyTo(dst);
+            }
+        }
+
+        internal void CopySample(string digest)
+        {
+            CopyKit(ApplicationChannel.Worker, ApplicationChannel.Worker, digest);
+        }
+
+        internal AgentChannel(CancellationToken startup, bool files = false, bool laboratory = false, bool native = false, bool frameworkMessages = false)
         {
             string step = "核对专用账户";
             try
@@ -32,8 +53,15 @@ namespace LightSpace
                 startup.ThrowIfCancellationRequested();
                 var account = AgentIdentity.Load();
                 step = "创建专用目录和后台桌面";
-                station = new PrivateStation(account.Sid, files);
+                station = new PrivateStation(account.Sid, files, laboratory, frameworkMessages);
                 folder = station.Folder;
+                if (laboratory)
+                {
+                    step = "准备实验运行包";
+                    CopyKit("LightSpace.Lab.zip", "kit.zip", LabKits.Runtime);
+                    startup.ThrowIfCancellationRequested();
+                    if (native) CopyKit("LightSpace.Native.zip", "native.zip", LabKits.Native);
+                }
                 var key = Guid.NewGuid();
                 step = "准备专用通道";
                 pipe = LocalPipe.Listen(PipeName(key), "D:P(A;;GA;;;" + AgentIdentity.Operator.Value +
@@ -73,7 +101,18 @@ namespace LightSpace
             }
         }
 
+        internal int CopyCancelEvent(EventWaitHandle signal)
+        {
+            if (!IsValid) throw new InvalidOperationException("执行器连接无效。");
+            return worker.CopyCancelEvent(signal.SafeWaitHandle);
+        }
+
         internal Map Call(Map request, CancellationToken cancel)
+        {
+            return Call(request,cancel,null);
+        }
+
+        internal Map Call(Map request, CancellationToken cancel, Func<bool> confirm)
         {
             lock (exchange)
             {
@@ -85,7 +124,7 @@ namespace LightSpace
                     using (var timer = new Timer(delegate { Interrupt(); }, null, 30000, Timeout.Infinite))
                     {
                         Wire.Write(pipe, Wire.Encode(request), Wire.MaxReply);
-                        var result = Wire.Decode(Wire.Read(pipe, Wire.MaxReply));
+                        var result = LiveServer.Reply(pipe,confirm);
                         if (result == null || Volatile.Read(ref interrupted) != 0) throw new IOException();
                         return result;
                     }

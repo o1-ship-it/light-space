@@ -33,6 +33,15 @@ namespace LightSpace
             Invalidate();
         }
 
+        internal Rectangle ImageBounds()
+        {
+            if (image==null) return Rectangle.Empty;
+            int inset = Ui.U(8);
+            double ratio = Math.Min(1.0, Math.Min((Width - 2.0 * inset) / image.Width, (Height - 2.0 * inset) / image.Height));
+            int w = (int)Math.Round(image.Width * ratio), h = (int)Math.Round(image.Height * ratio);
+            return new Rectangle((Width-w)/2,(Height-h)/2,w,h);
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             if (image == null)
@@ -40,12 +49,9 @@ namespace LightSpace
                 Ui.Draw(e.Graphics, prompt ?? "正在准备画面…", 14, false, Ui.Muted, Rectangle.Inflate(ClientRectangle, -12, -2), TextFormatFlags.HorizontalCenter);
                 return;
             }
-            int inset = Ui.U(8);
-            double ratio = Math.Min(1.0, Math.Min((Width - 2.0 * inset) / image.Width, (Height - 2.0 * inset) / image.Height));
-            int w = (int)Math.Round(image.Width * ratio), h = (int)Math.Round(image.Height * ratio);
-            if (w <= 0 || h <= 0) return;
-            var dest = new Rectangle((Width - w) / 2, (Height - h) / 2, w, h);
-            if (ratio == 1) e.Graphics.DrawImageUnscaled(image, dest.Location);
+            var dest=ImageBounds();
+            if (dest.Width<=0 || dest.Height<=0) return;
+            if (dest.Size==image.Size) e.Graphics.DrawImageUnscaled(image, dest.Location);
             else
             {
                 e.Graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -66,10 +72,11 @@ namespace LightSpace
         private readonly ManagerForm host;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Label title, detail, meta, page, progressLabel;
-        private readonly ActionButton refresh, save, edit, keep, prev, next, interact, startPage;
+        private readonly ActionButton refresh, save, edit, keep, prev, next, interact, startPage, appWindow, appCheck, point, overview, keyboard, commands;
         private readonly CheckBox watch;
         private readonly ComboBox progress;
         private readonly FilesView files;
+        internal readonly LabView Lab;
         private readonly Canvas picture;
         private FrameViewer viewer;
         private Workspace task;
@@ -101,6 +108,12 @@ namespace LightSpace
             meta = Ui.TextLabel(this, "", 13, false, Ui.Muted);
             edit = Ui.Button(this, "编辑便笺", delegate { EditNote(); }, Tone.Tint, Glyph.Edit);
             interact = Ui.Button(this, "操作控件", delegate { Inspect(); }, Tone.Tint, Glyph.Edit);
+            appWindow = Ui.Button(this,"切换窗口",delegate { SelectAppWindow(); },Tone.Normal);
+            appCheck = Ui.Button(this,"兼容检查",delegate { CheckApplication(); },Tone.Normal);
+            overview=Ui.Button(this,"窗口总览",delegate { Overview(); },Tone.Normal);
+            commands=Ui.Button(this,"菜单",delegate { Commands(); },Tone.Normal);
+            keyboard=Ui.Button(this,"按键",delegate { Keyboard(); },Tone.Normal);
+            point = Ui.Button(this,"画面操作",delegate { SelectPoint(); },Tone.Normal);
             startPage = Ui.Button(this, "回起始页", delegate { Switch(0); });
             startPage.AccessibleDescription = "暂停已连接的助手，重新打开本次选定的起始页，页面未提交的内容可能丢失。";
             keep = Ui.Button(this, "另存文本", delegate { if (task != null) host.SaveText("便笺", task.Title + "\r\n\r\n" + task.Body); }, Tone.Normal, Glyph.Save);
@@ -121,7 +134,14 @@ namespace LightSpace
                 Change(x => x.Scroll(value), "本机调整阅读位置");
             };
             files = this.Add(new FilesView(host));
+            Lab = this.Add(new LabView(host) { Visible = false });
             Resize += delegate { Arrange(); };
+        }
+
+        internal bool Working { get { return local; } }
+        internal void HideViewer()
+        {
+            if (viewer != null && !viewer.IsDisposed) viewer.Close();
         }
 
         internal void Bind(Workspace value)
@@ -137,16 +157,23 @@ namespace LightSpace
             displayed = null;
             picture.UpdateImage(null, null);
             files.Bind(value != null && value.Kind == SpaceKind.Files ? value : null);
+            Lab.Bind(value != null && value.Lab != null ? value : null);
+            title.Visible = detail.Visible = value == null || value.Lab == null;
             if (value == null) { title.Text = detail.Text = meta.Text = page.Text = ""; return; }
             title.Text = value.Scope;
             detail.Text = value.IsAgent && value.Kind == SpaceKind.Note ?
                 "画面只来自便笺画布，不读取其他窗口。" : value.Description;
             detail.ForeColor = Ui.Muted;
             bool note = value.Kind == SpaceKind.Note, reader = value.Kind == SpaceKind.Reader, window = value.Kind == SpaceKind.Window;
-            picture.Visible = meta.Visible = refresh.Visible = save.Visible = value.Kind != SpaceKind.Files;
+            picture.Visible = meta.Visible = refresh.Visible = save.Visible = value.Kind != SpaceKind.Files && value.Lab == null;
             files.Visible = value.Kind == SpaceKind.Files;
             edit.Visible = keep.Visible = note;
-            interact.Visible = value.IsLive && (value.Available & Rights.Interact) != 0;
+            interact.Visible = value.IsLive;
+            interact.Set((value.Available & Rights.Interact) != 0 ? "操作控件" : "读取控件");
+            overview.Visible = appCheck.Visible = appWindow.Visible = value.Kind == SpaceKind.Application;
+            commands.Visible=(value.Available & Rights.Menu)!=0;
+            keyboard.Visible=(value.Available & Rights.Keyboard)!=0;
+            point.Visible = (value.Available & Rights.Pointer) != 0;
             startPage.Visible = value.Kind == SpaceKind.Browser;
             watch.Visible = window || value.IsLive;
             page.Visible = prev.Visible = next.Visible = note || reader || value.Kind == SpaceKind.Browser && value.PageCount > 1;
@@ -161,10 +188,13 @@ namespace LightSpace
             bool window = task != null && task.Kind == SpaceKind.Window;
             int gap = w < 670 ? 13 : 20;
             int side = task != null && task.Kind == SpaceKind.Files ? 2 * gap : 216 + gap * 2;
+            if (task!=null && task.Kind==SpaceKind.Application) side+=101;
             title.Place(gap, 10, w - side, 27);
             detail.Place(gap, 37, w - side, 23);
+            appCheck.Place(w-gap-309,17,92,36);
             refresh.Place(w - gap - 208, 17, 87, 36);
             save.Place(w - gap - 112, 17, 112, 36);
+            Lab.Place(gap, 12, w - 2 * gap, h - 24);
             files.Place(gap, 74, w - gap * 2, h - 74 - gap);
             int bottom = window ? 60 : 94;
             picture.Place(gap, 70, w - gap * 2, h - 70 - bottom);
@@ -183,6 +213,21 @@ namespace LightSpace
                 watch.Place(gap + 128, h - 53, 122, 36);
                 progress.Place(gap + 254, h - 49, 87, 30);
                 startPage.Place(gap + 352, h - 53, 100, 36);
+                if (task.Kind == SpaceKind.Application)
+                {
+                    bool small=w<670;
+                    int cell=small ? 76 : w<730 ? 83 : 96;
+                    int at=gap, pad=small ? 5 : 7, mini=small ? 51 : 60;
+                    interact.Symbol=small ? Glyph.None : Glyph.Edit;
+                    interact.Place(at,h-53,small ? 88 : 104,36); at+=(small ? 88 : 104)+pad;
+                    appWindow.Place(at,h-53,cell,36); at+=cell+pad;
+                    overview.Place(at,h-53,cell,36); at+=cell+pad;
+                    point.Place(at,h-53,cell,36);
+                    if ((task.Available & Rights.Pointer)!=0) at+=cell+pad;
+                    keyboard.Place(at,h-53,mini,36); at+=mini+pad;
+                    commands.Place(at,h-53,mini,36);
+                    watch.Place(w-gap-110,h-53,110,36);
+                }
                 if (w < 700 && task.Kind == SpaceKind.Browser && task.PageCount > 1)
                 {
                     interact.Place(gap, h - 53, 108, 36);
@@ -199,9 +244,10 @@ namespace LightSpace
         {
             var t = task;
             if (t == null) return;
+            if (t.Lab != null) { Lab.Sync(s); return; }
             if (t.Kind == SpaceKind.Files) { files.Sync(s, onScreen); return; }
             bool can = !local && !s.Busy && !s.Stopping && t.Valid;
-            edit.Enabled = keep.Enabled = watch.Enabled = refresh.Enabled = progress.Enabled = interact.Enabled = startPage.Enabled = can;
+            commands.Enabled = keyboard.Enabled = overview.Enabled = appCheck.Enabled = appWindow.Enabled = point.Enabled = edit.Enabled = keep.Enabled = watch.Enabled = refresh.Enabled = progress.Enabled = interact.Enabled = startPage.Enabled = can;
             prev.Enabled = can && t.Page > 1;
             next.Enabled = can && t.Page < t.PageCount;
             page.Set((t.Kind == SpaceKind.Reader ? "文章 " : t.Kind == SpaceKind.Browser ?
@@ -271,6 +317,165 @@ namespace LightSpace
             host.SaveData(host, "轻境画面", "png", frame.Png);
         }
 
+        private async void CheckApplication()
+        {
+            var t=task;
+            if (t==null || t.Kind!=SpaceKind.Application || local) return;
+            host.Controller.PauseIfConnected(t);
+            local=true;
+            host.Sync();
+            try
+            {
+                ApplicationCheck report=null;
+                await Task.Run(()=>host.Controller.Local(t,x=>report=ApplicationCheck.Measure(x),"本机检查应用兼容性"));
+                if (IsDisposed || task!=t || report==null || !t.Valid) return;
+                problem=report.ImageError;
+                if (problem!=null)
+                {
+                    watch.Checked=false;
+                    displayed=null;
+                    picture.UpdateImage(null,"当前窗口无法预览，可读取控件或切换窗口。");
+                }
+                host.Sync();
+                using(var sheet=new AppCheckDialog(report,t.IsAgent)) sheet.ShowDialog(host);
+            }
+            catch(Exception ex){if (!IsDisposed && task==t) host.Report(ex.Message,true);}
+            finally { if(!IsDisposed && task==t) {local=false;host.Sync();} }
+        }
+
+        private async void SelectAppWindow()
+        {
+            var t=task;
+            if (t==null || t.Kind!=SpaceKind.Application || local) return;
+            host.Controller.PauseIfConnected(t);
+            local=true;
+            host.Sync();
+            try
+            {
+                System.Collections.Generic.Dictionary<string,object>[] list=null;
+                await Task.Run(()=>host.Controller.Local(t,x=>list=x.AppWindows(),"本机读取应用窗口清单"));
+                if (IsDisposed || task!=t) return;
+                using(var sheet=new AppWindowDialog(list))
+                {
+                    if (sheet.ShowDialog(host)!=DialogResult.OK || task!=t || !t.Valid) return;
+                    await Task.Run(()=>host.Controller.Local(t,x=>x.SelectAppWindow(sheet.Selection),"本机切换观察窗口"));
+                    if (!IsDisposed && task==t) {problem=null;host.Report("已切换观察窗口，控件和画面需重新获取。");}
+                }
+            }
+            catch(Exception ex){if (!IsDisposed && task==t) host.Report(ex.Message,true);}
+            finally { if(!IsDisposed && task==t) {local=false;host.Sync();} }
+        }
+
+        private async void Overview()
+        {
+            var t=task;
+            if (t==null || t.Kind!=SpaceKind.Application || local) return;
+            var owner=host.Controller;
+            owner.PauseIfConnected(t);
+            local=true;
+            host.Sync();
+            try
+            {
+                string layout="tiles";
+                int offset=0;
+                while (!IsDisposed && task==t && t.Valid)
+                {
+                    AppOverview data=null;
+                    await Task.Run(()=>owner.Local(t,x=>data=x.Overview(layout,offset),
+                        layout=="desktop" ? "本机查看任务全景" : "本机查看应用窗口总览"));
+                    if (IsDisposed || task!=t) return;
+                    using(var sheet=new OverviewDialog(data))
+                    {
+                        var result=sheet.ShowDialog(host);
+                        if (task!=t || !t.Valid) return;
+                        if (result==DialogResult.Retry) { layout=sheet.LayoutMode; offset=sheet.Offset; continue; }
+                        if (result!=DialogResult.OK) return;
+                        await Task.Run(()=>owner.Local(t,x=>x.SelectAppWindow(sheet.Selection),"本机从总览切换窗口"));
+                        if (!IsDisposed && task==t) { problem=null; host.Report("已切换观察窗口，请核对最新画面。"); }
+                        return;
+                    }
+                }
+            }
+            catch(Exception ex){if(!IsDisposed && task==t) host.Report(ex.Message,true);}
+            finally {if(!IsDisposed && task==t){local=false;host.Sync();}}
+        }
+
+        private async void Commands()
+        {
+            var t=task;
+            if(t==null || (t.Available & Rights.Menu)==0 || local) return;
+            var owner=host.Controller;
+            owner.PauseIfConnected(t);
+            local=true;
+            host.Sync();
+            try
+            {
+                System.Collections.Generic.Dictionary<string,object>[] list=null;
+                await Task.Run(()=>owner.Local(t,x=>list=x.MenuCommands(),"本机列出菜单命令"));
+                if (IsDisposed || task!=t) return;
+                using(var sheet=new CommandDialog(list))
+                {
+                    if(sheet.ShowDialog(host)!=DialogResult.OK || task!=t || !t.Valid) return;
+                    await Task.Run(()=>owner.Local(t,x=>x.InvokeMenu(sheet.Id),"本机发送了一条菜单命令"));
+                    if (!IsDisposed && task==t) host.Report("菜单命令已入队，请核对结果或新打开的窗口。");
+                }
+            }
+            catch(Exception ex){if(!IsDisposed && task==t) host.Report(ex.Message,true);}
+            finally {if(!IsDisposed && task==t){local=false;host.Sync();}}
+        }
+
+        private async void Keyboard()
+        {
+            var t=task;
+            if(t==null || (t.Available & Rights.Keyboard)==0 || local) return;
+            var owner=host.Controller;
+            owner.PauseIfConnected(t);
+            local=true;
+            host.Sync();
+            try
+            {
+                System.Collections.Generic.Dictionary<string,object>[] list=null;
+                await Task.Run(()=>owner.Local(t,x=>list=x.KeyTargets(),"本机列出按键目标"));
+                if (IsDisposed || task!=t) return;
+                using(var sheet=new KeyDialog(list))
+                {
+                    if(sheet.ShowDialog(host)!=DialogResult.OK || task!=t || !t.Valid) return;
+                    bool verified=false;
+                    await Task.Run(()=>owner.Local(t,x=>verified=x.AppKey(sheet.Target,sheet.Command,sheet.Value),
+                        "本机执行一次按键或编辑"));
+                    if(!IsDisposed && task==t) host.Report(verified ? "已读回并核对文字和选区。" :
+                        "已发送一次导航消息，请核对结果，勿重复操作。");
+                }
+            }
+            catch(Exception ex){if(!IsDisposed && task==t) host.Report(ex.Message,true);}
+            finally {if(!IsDisposed && task==t){local=false;host.Sync();}}
+        }
+
+        private async void SelectPoint()
+        {
+            var t=task;
+            if (t==null || (t.Available & Rights.Pointer)==0 || local) return;
+            host.Controller.PauseIfConnected(t);
+            local=true;
+            host.Sync();
+            try
+            {
+                Frame source=null;
+                await Task.Run(()=>host.Controller.Local(t,x=>source=x.Capture(true),"本机核对待操作画面"));
+                if (IsDisposed || task!=t) return;
+                using(var sheet=new PointDialog(source))
+                {
+                    if (sheet.ShowDialog(host)!=DialogResult.OK || task!=t || !t.Valid) return;
+                    var from=sheet.From; var to=sheet.To; string gesture=sheet.Gesture;
+                    await Task.Run(()=>host.Controller.Local(t,x=>x.Pointer(source.Ticket,gesture,from.X,from.Y,to.X,to.Y),
+                        gesture=="drag_across" ? "本机执行一次跨控件拖动" : "本机执行一次指针操作"));
+                    if (!IsDisposed && task==t) host.Report("已发送一次操作，请核对实际结果。");
+                }
+            }
+            catch(Exception ex){ if (!IsDisposed && task==t) host.Report(ex.Message,true); }
+            finally {if (!IsDisposed && task==t) {local=false;host.Sync();}}
+        }
+
         private async void Inspect()
         {
             var t = task;
@@ -288,7 +493,7 @@ namespace LightSpace
                     if (sheet.ShowDialog(host) != DialogResult.OK || task != t || !t.Valid) return;
                     await Task.Run(() => host.Controller.Local(t, x => x.Act(sheet.Id, sheet.Action, sheet.Value),
                         sheet.Action == "invoke" ? "本机调用控件" : "本机填写文字"));
-                    if (!IsDisposed && t == task) host.Report("已发送操作，请在画面中核对结果。");
+                    if (!IsDisposed && t == task) host.Report("已发送操作，请重新读取控件或查看画面核对结果。");
                 }
             }
             catch (Exception ex) { if (!IsDisposed && t == task) host.Report(ex.Message, true); }
@@ -353,7 +558,8 @@ namespace LightSpace
                 if (t.LastFrame == null)
                 {
                     displayed = null;
-                    picture.UpdateImage(null, "本次操作未获得画面");
+                    picture.UpdateImage(null, t.Kind==SpaceKind.Application ?
+                        "当前窗口无法预览，可读取控件或切换窗口。" : "本次操作未获得画面");
                 }
                 host.Controller.Record("本机预览或更新未完成");
                 host.Report(problem, true);

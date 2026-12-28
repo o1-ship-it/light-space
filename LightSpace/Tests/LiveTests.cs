@@ -124,6 +124,51 @@ namespace LightSpace
             Expect(handled == 3, "Local preview interrupted an authorized request");
         }
 
+        private static void FormTask(Workspace task, Client client, string evidence)
+        {
+            string id=task.Id;
+            var initial=Scan(client,id);
+            Expect(!((object[])initial["controls"]).Cast<Map>().Any(m=>Equals(m["name"],"保留书签")),
+                "Collapsed choices exposed");
+            var settings=Find(initial,"invoke","阅读偏好");
+            Expect(Equals(((object[])initial["controls"]).Cast<Map>().Single(m=>Equals(m["name"],"阅读偏好"))["value"],"false"),
+                "Expected a collapsed preference panel");
+            int confirmations=0;
+            try
+            {
+                task.Act(settings,"invoke","",delegate{confirmations++;return false;});
+                throw new InvalidOperationException("Browser ignored last-moment denial");
+            }
+            catch (LiveFailure failed) { if (failed.Code!="expired") throw; }
+            Expect(confirmations==1 && ((string)Scan(client,id)["text"]).Contains("仅使用虚构资料"),"Unexpected dispatch on denial");
+            Func<string,string> press=delegate(string name)
+            {
+                var page=Scan(client,id);
+                string target=Find(page,"invoke",name);
+                client.Tool("invoke_control",new{workspace_id=id,control_id=target});
+                Denied(client.Raw("invoke_control",new{workspace_id=id,control_id=target}),"inspect_required");
+                return (string)Scan(client,id)["text"];
+            };
+            Expect(press("阅读偏好").Contains("晨读 · 纸本 · 不留书签 · 未置顶"),"Expansion failed");
+            Expect(press("阅读时段 · 夜读").Contains("夜读 · 纸本"),"Selecting an option failed");
+            Expect(press("电子版").Contains("夜读 · 电子版"),"Radio failed");
+            Expect(press("保留书签").Contains("电子版 · 保留书签"),"Checkbox failed");
+            Expect(press("置顶").Contains("夜读 · 电子版 · 保留书签 · 已置顶"),"Toggle failed");
+            var items=((object[])Scan(client,id)["controls"]).Cast<Map>().ToArray();
+            foreach(var name in new[]{"阅读偏好","阅读时段 · 夜读","电子版","保留书签","置顶"})
+                Expect(Equals(items.Single(m=>Equals(m["name"],name))["value"],"true"),"Missing checked state");
+            foreach(var name in new[]{"阅读时段 · 晨读","纸本"})
+                Expect(Equals(items.Single(m=>Equals(m["name"],name))["value"],"false"),"Missing cleared state");
+            File.WriteAllBytes(Path.Combine(evidence,task.Engine+"-form.png"),task.Capture().Png);
+            client.Tool("set_control_text",new{workspace_id=id,control_id=Find(Scan(client,id),"set_text","阅读时段"),value="am"});
+            Expect(((string)Scan(client,id)["text"]).Contains("晨读 · 电子版 · 保留书签 · 已置顶"),"Legacy select value failed");
+            var revoked=Find(Scan(client,id),"invoke","置顶");
+            client.Tool("revoke_permission",new{workspace_id=id,permission="interact"});
+            Denied(client.Raw("invoke_control",new{workspace_id=id,control_id=revoked}),"not_granted");
+            Expect(((string)Scan(client,id)["text"]).Contains("晨读 · 电子版 · 保留书签 · 已置顶"),"Shadow action survived revocation");
+            Console.WriteLine("PASS {0} MCP form: last-moment denial, open Shadow DOM select and radio, slotted checkbox, nested ARIA toggle, legacy select and revoke",task.Engine);
+        }
+
         private static void RunTask(Coordinator owner, Options options, string evidence)
         {
             var front = GetForegroundWindow();
@@ -133,6 +178,10 @@ namespace LightSpace
             string mode = browser ? "browser" : "application";
             string trace = options.Engine ?? Path.GetFileNameWithoutExtension(options.Program);
             bool custom = trace == "FixtureControls";
+#if WINDOWED_FIREFOX
+            if (browser && options.UseAgent && trace == "firefox")
+                Console.WriteLine("Windowed Firefox on private station: required moz:headless=false, job PID and browser client >=640x400. Page pixels via BiDi.");
+#endif
             var basic = Rights.Read | Rights.View | Rights.Stop;
             var full = basic | (font ? Rights.None : Rights.Interact) | (browser ? Rights.Navigate : Rights.None);
             var space = owner.State().Space;
@@ -148,7 +197,7 @@ namespace LightSpace
                     }
                     var request = client.Tool("request_access", new { mode, purpose = "只操作本次合成测试内容", permissions = Coordinator.Names(full),
                         duration_minutes = 2, require_agent = options.UseAgent, one_frame = false });
-                    Expect(!request.ContainsKey("workspace_id") && client.ToolCount == 22, "Early grant or wrong client");
+                    Expect(!request.ContainsKey("workspace_id") && client.ToolCount == 34, "Early grant or wrong client");
                     string code = (string)request["code"];
                     Denied(client.Raw("inspect_controls", new { workspace_id = "unknown", offset = 0 }), "awaiting_approval");
                     owner.Authorize(code, Rights.View, true);
@@ -217,6 +266,7 @@ namespace LightSpace
                             map ? output.Contains("!") && output.Contains(value) : output.Contains("「" + value + "」"), "Button had no effect");
                         if (browser)
                         {
+                            Expect(output.Replace("\r","").Contains("杭州\n西湖边的手记"),"Book rows lost their layout");
                             Expect((int)client.Tool("list_pages", where)["current"] == 1, "Page accounting");
                             Denied(client.Raw("open_page", new { workspace_id = id, page = 2 }), "scope");
                         }
@@ -266,6 +316,7 @@ namespace LightSpace
                             client.Tool("scroll_page", new { workspace_id = id, percent = 100 });
                             var first = client.Tool("read_page", new { workspace_id = id, offset = 0 });
                             Expect(((string)first["text"]).Contains("全部书目 · 3 本"), "Browser reload failed");
+                            FormTask(space,client,evidence);
                         }
                     }
                     owner.Authorize(code, basic, false);
@@ -316,7 +367,7 @@ namespace LightSpace
                     Expect(refused, "Relay answered a foreign process");
                 }
             }
-            foreach (var data in new[] { new Options {Kind = SpaceKind.Application, UseAgent = true, Program = ApplicationChannel.Demo},
+            foreach (var data in new[] { new Options {Kind = SpaceKind.Application, UseAgent = true, Program = ApplicationChannel.Demo, Engine = "chrome"},
                 new Options {Kind = SpaceKind.Browser, UseAgent = true, Engine = "chrome"}, Web("not-a-browser"),
                 new Options {Kind = SpaceKind.Browser, UseAgent = false, Engine = "firefox"} })
             {
@@ -369,7 +420,7 @@ namespace LightSpace
             finally { owner.Stop("结束在线测试"); }
         }
 
-        internal static int Run(bool agent, bool docs, bool proxy)
+        internal static int Run(bool agent, bool docs, bool proxy, bool browsersOnly=false)
         {
             Validation();
             string evidence = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Live-" + Guid.NewGuid().ToString("N"));
@@ -379,7 +430,7 @@ namespace LightSpace
             using (var server = new AccessServer(owner))
             {
                 Expect(SpinWait.SpinUntil(() => server.Available, 3000), "MCP unavailable");
-                if (!agent && !docs)
+                if (!agent && !docs && !browsersOnly)
                     foreach (string name in new[] { ApplicationChannel.Demo, ApplicationChannel.CharacterMap, ApplicationChannel.FontSample,
                         Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FixtureControls.exe") })
                         RunTask(owner, new Options {Kind = SpaceKind.Application, Program = name}, evidence);

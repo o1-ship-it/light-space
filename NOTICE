@@ -6,3 +6,31 @@ Project: https://github.com/o1-ship-it/light-space
 This project includes Light Capture, distributed under the MIT License.
 Original project: https://github.com/o1-ship-it/light-capture
 See LightCapture/LICENSE and LightCapture/NOTICE.
+
+Local builds with the optional Lab feature contain third-party software.
+The LightSpace MIT license applies to our code only. Keep upstream notices,
+licenses and applicable distribution terms with the supplied components.
+
+LightSpace.Lab.zip
+  CPython embedded distribution 3.13.17, Python Software Foundation.
+  See LICENSE.txt, runtime.lock and each wheel's .dist-info directory for
+  package versions, copyright, author notices, licenses and dependencies.
+  Includes pypdf, python-docx, openpyxl, python-pptx, lxml, Pillow,
+  XlsxWriter, typing_extensions, et_xmlfile, ReportLab, charset-normalizer
+  and defusedxml. ReportLab font notices are in reportlab/fonts.
+  Noto Sans SC is distributed under the SIL Open Font License 1.1.
+  Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font
+  Name 'Source'. See fonts/OFL.txt. The font file itself is unmodified.
+  https://github.com/google/fonts/tree/main/ofl/notosanssc
+
+LightSpace.Native.zip
+  Selected x86_64 components of LLVM-MinGW 20261215 (UCRT), including
+  Clang, LLD, libc++, compiler-rt, libunwind and mingw-w64 files.
+  See LICENSE.TXT, native.lock, the distributed header notices and the
+  original COPYING files in x86_64-w64-mingw32/share/mingw32/.
+  https://github.com/mstorsjo/llvm-mingw/releases/tag/20261215
+  https://github.com/llvm/llvm-project/blob/main/llvm/LICENSE.TXT
+  https://github.com/mingw-w64/mingw-w64/blob/6bbf64ca2c67b4571e8bd46024f6cdfe2f9c4875/COPYING.MinGW-w64
+
+Installed JDKs, browsers, Windows, Office, Packet Tracer, eNSP and VS Code
+are not included. No remote distribution is performed by the build.

@@ -49,6 +49,8 @@ namespace LightSpace
     internal sealed class TaskDialog : Sheet
     {
         internal readonly Options Choices;
+        private readonly CheckBox shareControls;
+        private Proposal windowRequest;
         private readonly ComboBox duration;
         private readonly bool edit, output;
         private readonly Func<bool> ready;
@@ -73,7 +75,7 @@ namespace LightSpace
                 case SpaceKind.Note: return "在后台桌面打开便笺。可先用示例，或输入你自己的标题和正文。";
                 case SpaceKind.Files: return "只导入所选文件夹顶层的 UTF-8 文本快照，支持 .txt 和 .md。\r\n每份最多 256 KiB，最多 64 份、共 4 MiB。";
                 case SpaceKind.Reader: return "留空可离线试读两篇文章。在线阅读只请求你列出的公开网址，请勿填写私密链接。";
-                default: return "窗口观察使用当前账户。可用进程、位置、尺寸和编号区分重名窗口。标题变化后需重新确认。";
+                default: return "只共享一扇已有窗口，使用当前账户。可用进程、位置和编号区分重名窗口。前台程序暂停控件操作。";
             }
         }
 
@@ -100,10 +102,12 @@ namespace LightSpace
             }
             else if (kind == SpaceKind.Window)
             {
+                AcceptButton=null;
                 Ui.TextLabel(this, "任务时长", 14, true).Place(24, H - 117, 80, 30);
                 duration = DurationChoice(this);
                 duration.Place(108, H - 116, 114, 30);
-                Ui.TextLabel(this, "到期自动停止，未另存内容会清空。", 13, false, Ui.Muted).Place(238, H - 118, W - 262, 32);
+                shareControls=Ui.Check(this,"允许申请读取和操作控件（可能修改真实内容）");
+                shareControls.Place(238,H-118,W-262,32);
             }
             else
             {
@@ -201,6 +205,23 @@ namespace LightSpace
                 if (preselectAgent) useAgent.Checked = true;
                 else UpdateIdentity();
             }
+        }
+
+        internal void ConfirmShare(Proposal request,string code)
+        {
+            if(Choices.Kind!=SpaceKind.Window || request==null || request.Mode!="window") throw new InvalidOperationException();
+            windowRequest=request;
+            duration.Items.Clear();
+            duration.Items.Add(request.Minutes+" 分钟");
+            duration.SelectedIndex=0;
+            duration.Enabled=false;
+            Heading.Text="共享已打开的窗口    ·    "+code;
+            Hint.Text="当前账户  ·  "+Coordinator.Describe(request.Requested)+"  ·  "+request.Minutes+" 分钟"+
+                ((request.Requested & Rights.View)==0 ? "" : request.Single ? "  ·  一张图" : "  ·  多次取图")+
+                "\r\n仅共享选定窗口。操作可能更改真实内容，程序在前台时不操作控件。";
+            Apply.Set("批准共享");
+            AcceptButton=null;
+            shareControls.Enabled=(request.Requested & Rights.Read)!=0;
         }
 
         internal void RetryWithAgent()
@@ -315,7 +336,7 @@ namespace LightSpace
                     Choices.UseAgent = useAgent.Checked;
                     if (!UpdateIdentity()) return;
                 }
-                if (!edit) Choices.Minutes = new[] { 5, 15, 30, 60 }[duration.SelectedIndex];
+                if (!edit) Choices.Minutes = windowRequest!=null ? windowRequest.Minutes : new[] { 5, 15, 30, 60 }[duration.SelectedIndex];
                 if (Choices.Kind == SpaceKind.Note || output)
                 {
                     Choices.NoteTitle = name.Text.Trim();
@@ -343,6 +364,9 @@ namespace LightSpace
                     Choices.Target = windows.SelectedItem as WindowTarget;
                     if (Choices.Target == null) throw new ArgumentException("请选择一个窗口。");
                     Choices.Target.CheckFreshSelection();
+                    Choices.AllowWindowControls=shareControls.Checked;
+                    if(windowRequest!=null && (windowRequest.Requested & Rights.Read)!=0 && !Choices.AllowWindowControls)
+                        throw new ArgumentException("申请包含控件。请核对后勾选，或取消本次共享。");
                 }
                 base.Commit();
             }

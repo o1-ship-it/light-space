@@ -89,14 +89,23 @@ namespace LightSpace
 
         internal static void ValidateName(string name)
         {
-            if (String.IsNullOrWhiteSpace(name) || name.Length > 128 || !TextFile(name) ||
-                name[0] == '.' || name[0] == ' ' || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            if (String.IsNullOrWhiteSpace(name) || !TextFile(name))
                 throw new FileGrantException("请输入不含路径的 .txt 或 .md 文件名，最长 128 字符。");
+            CheckComponent(name);
+        }
+
+        private static void CheckComponent(string name)
+        {
+            if (String.IsNullOrWhiteSpace(name) || name.Length > 128 ||
+                name[0] == '.' || name[0] == ' ' || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+                throw new FileGrantException("请使用有效的单个文件名，最长 128 字符。");
             foreach (char ch in name)
                 if (Char.IsControl(ch) || Char.GetUnicodeCategory(ch) == UnicodeCategory.Format)
                     throw new FileGrantException("文件名包含不可见控制字符。");
             FileWire.Utf8.GetByteCount(name);
-            string stem = name.Substring(0, name.IndexOf('.')).TrimEnd().ToUpperInvariant();
+            int dot = name.IndexOf('.');
+            if (dot < 0) throw new FileGrantException("文件名缺少扩展名。");
+            string stem = name.Substring(0, dot).TrimEnd().ToUpperInvariant();
             if (stem == "NUL" || stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "CONIN$" ||
                 stem == "CONOUT$" || stem == "CLOCK$" || (stem.Length == 4 &&
                 (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
@@ -122,14 +131,44 @@ namespace LightSpace
         internal SafeFileHandle OpenInput(string name, out int size)
         {
             ValidateName(name);
+            return OpenChecked(name, FileWire.MaxBytes, out size);
+        }
+
+        // Local file picker only. No new formats in the original file MCP.
+        internal static byte[] SnapshotFile(string path, string[] extensions, int maximum)
+        {
+            string name = Path.GetFileName(path);
+            CheckComponent(name);
+            string ext = Path.GetExtension(name).TrimStart('.').ToLowerInvariant();
+            if (Array.IndexOf(extensions, ext) < 0 || Path.Combine(Path.GetDirectoryName(path), name) != path)
+                throw new FileGrantException("文件格式或路径不符合本次任务。");
+            using (var folder = new AuthorizedFolder(Path.GetDirectoryName(path)))
+            {
+                int size;
+                using (var input = folder.OpenChecked(name, maximum, out size))
+                using (var stream = new FileStream(input, FileAccess.Read))
+                using (var reader = new BinaryReader(stream))
+                {
+                    byte[] data = reader.ReadBytes(size);
+                    if (size == 0 || data.Length != size) throw new FileGrantException("文件为空或没有读完。");
+                    return data;
+                }
+            }
+        }
+
+        private SafeFileHandle OpenChecked(string name, int maximum, out int size)
+        {
             string path = Path.Combine(folder, name);
             const uint genericRead = 0x80000000;
             var handle = CreateFile(path, genericRead, FileShare.Read, IntPtr.Zero, OpenExisting, OpenLink, IntPtr.Zero);
             try
             {
                 var info = Verify(handle, path, false);
-                if (info.SizeHigh != 0 || info.SizeLow > FileWire.MaxBytes)
-                    throw new FileRequestException(FileResult.Size);
+                if (info.SizeHigh != 0 || info.SizeLow > maximum)
+                {
+                    if (maximum == FileWire.MaxBytes) throw new FileRequestException(FileResult.Size);
+                    throw new FileGrantException("文件过大，最多 " + (maximum / 1024) + " KiB。");
+                }
                 size = (int)info.SizeLow;
                 return handle;
             }
@@ -160,6 +199,25 @@ namespace LightSpace
             }
         }
 
+        // Called by AgentFolder only for read-only files created inside a
+        // disposable task. Delete that exact link, never change file attributes
+        // or permissions. Verify rejects hard links, aliases and reparse points.
+        internal void DeleteReadOnlyScratch(string name)
+        {
+            if (String.IsNullOrWhiteSpace(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                name.EndsWith(".") || name.EndsWith(" ")) throw new IOException("Unexpected temporary name");
+            string path = Path.Combine(folder, name);
+            const uint removeAndInspect = 0x10000 | 0x80;
+            using (var handle = CreateFile(path, removeAndInspect, FileShare.None, IntPtr.Zero, OpenExisting, OpenLink, IntPtr.Zero))
+            {
+                var info = Verify(handle, path, false);
+                uint flags = 0x1 | 0x10; // DELETE | IGNORE_READONLY_ATTRIBUTE
+                if ((info.Attributes & FileAttributes.ReadOnly) == 0 ||
+                    !SetFileInformationByHandle(handle, 21 /* FileDispositionInfoEx */, ref flags, 4))
+                    throw new IOException("无法清理任务中的只读临时文件。");
+            }
+        }
+
         public void Dispose()
         {
             foreach (var handle in pinned) handle.Dispose();
@@ -182,6 +240,8 @@ namespace LightSpace
         static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder result, int capacity, uint flags);
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool SetFileInformationByHandle(SafeFileHandle file, int info, ref byte data, uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool SetFileInformationByHandle(SafeFileHandle file, int info, ref uint data, uint size);
     }
 }
 #endif

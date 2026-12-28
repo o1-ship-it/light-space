@@ -31,14 +31,15 @@ namespace LightSpace
             }
         }
 
-        internal PrivateStation(SecurityIdentifier target, bool files)
+        internal PrivateStation(SecurityIdentifier target, bool files, bool lab = false, bool frameworkMessages = false)
         {
+            if (frameworkMessages && (files || lab)) throw new ArgumentException("不能为此类任务启用消息兼容。");
             if (target == null || target == AgentIdentity.Operator) throw new InvalidOperationException("必须使用独立账户。");
             var exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "LightSpace.Station.exe");
             if (!File.Exists(exe)) throw new InvalidOperationException("缺少轻境后台桌面组件。");
             try
             {
-                builder = Process.Start(new ProcessStartInfo(exe, files ? "--files" : "")
+                builder = Process.Start(new ProcessStartInfo(exe, files ? "--files" : lab ? "--lab" : frameworkMessages ? "--gui-messages" : "")
                 {
                     UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = AppDomain.CurrentDomain.BaseDirectory,
                     RedirectStandardInput = true, RedirectStandardOutput = true
@@ -136,18 +137,25 @@ namespace LightSpace
                 (task == null || Entry(acl[1], task, taskMask));
         }
 
-        private static IntPtr NewObject(SecurityIdentifier sid, SecurityIdentifier task, string desktop)
+        private static IntPtr NewObject(SecurityIdentifier sid, SecurityIdentifier task, string desktop, bool lab, bool frameworkMessages = false)
         {
             // Noninteractive station only: READ_CONTROL, READATTRIBUTES, CREATEDESKTOP,
             // ACCESSGLOBALATOMS and EXITWINDOWS (noninteractive GENERIC_EXECUTE).
             // This machine's CLR would not initialize without both execute bits.
-            // No screen or clipboard right. The desktop grants no switch or hook right.
-            int rights = desktop == null ? 0x2006A : 0x200C7;
+            // No screen, clipboard or desktop-switch permission. Certain GUI
+            // toolkits need a message hook in their own event loop. Allow
+            // this only at creation of the new, opt-in task desktop. No
+            // DF_ALLOWOTHERACCOUNTHOOK, no change to an existing desktop.
+            const int hookControl=0x0008;
+            int rights = desktop == null ? 0x2006A : 0x200C7 | (frameworkMessages ? hookControl : 0);
             // The file child also carries a unique restricting SID. Grant the
             // second access check just the rights it needs to initialize.
+            // Lab-only objects accept low-integrity children. This is a fresh
+            // station for this task only. WinSta0 and Default are never changed.
             int taskRights = desktop == null ? 0x20060 : 0x81;
             var descriptor = new RawSecurityDescriptor("D:P(A;;0x" + rights.ToString("X") + ";;;" + sid.Value + ")" +
-                (task == null ? "" : "(A;;0x" + taskRights.ToString("X") + ";;;" + task.Value + ")"));
+                (task == null ? "" : "(A;;0x" + taskRights.ToString("X") + ";;;" + task.Value + ")") +
+                (lab ? "S:(ML;;NW;;;LW)" : ""));
             byte[] raw = new byte[descriptor.BinaryLength];
             descriptor.GetBinaryForm(raw, 0);
             var pin = GCHandle.Alloc(raw, GCHandleType.Pinned);
@@ -169,14 +177,16 @@ namespace LightSpace
         private static int Main(string[] args)
         {
             bool files = args.Length == 1 && args[0] == "--files";
-            if ((!files && args.Length != 0) || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
+            bool lab = args.Length == 1 && args[0] == "--lab";
+            bool messages = args.Length==1 && args[0]=="--gui-messages";
+            if ((!files && !lab && !messages && args.Length != 0) || !Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
             int stage = 1;
             try
             {
                 using (var me = WindowsIdentity.GetCurrent())
                     if (new WindowsPrincipal(me).IsInRole(WindowsBuiltInRole.Administrator)) return 2;
                 using (var lease = AgentIdentity.OpenBinding())
-                    return Run(AgentIdentity.ReadBinding(lease, true), files, ref stage);
+                    return Run(AgentIdentity.ReadBinding(lease, true), files, lab, messages, ref stage);
             }
             catch (Exception ex)
             {
@@ -186,9 +196,10 @@ namespace LightSpace
             }
         }
 
-        private static int Run(AgentIdentity account, bool files, ref int stage)
+        private static int Run(AgentIdentity account, bool files, bool lab, bool messages, ref int stage)
         {
             string path;
+            SecurityIdentifier labTask = null;
             using (var token = account.WithCredential(delegate(IntPtr secret)
             {
                 SafeFileHandle handle;
@@ -203,13 +214,14 @@ namespace LightSpace
                 {
                     stage = 2;
                     Guid id = Guid.NewGuid();
-                    var task = files ? FileIsolation.TaskSid(id) : null;
-                    IntPtr station = NewObject(account.Sid, task, null);
+                    var task = files || lab ? FileIsolation.TaskSid(id) : null;
+                    if (lab) labTask = task;
+                    IntPtr station = NewObject(account.Sid, task, null, lab);
                     stage = 3;
                     if (!Invisible(station)) throw new InvalidDataException();
                     if (!SetProcessWindowStation(station)) throw new Win32Exception();
                     stage = 4;
-                    IntPtr desktop = NewObject(account.Sid, task, "LightSpace_" + id.ToString("N"));
+                    IntPtr desktop = NewObject(account.Sid, task, "LightSpace_" + id.ToString("N"), lab, messages);
                     stage = 5;
                     if (!NonInput(desktop)) throw new InvalidDataException();
                     path = Name(station) + "\\" + Name(desktop);
@@ -220,7 +232,7 @@ namespace LightSpace
             // operator files. Never accept a folder or deletion request on stdin.
             stage = 6;
             Guid directory = Guid.NewGuid(), challenge = Guid.NewGuid();
-            using (var folder = new AgentFolder(account.Sid, directory, challenge, true))
+            using (var folder = new AgentFolder(account.Sid, directory, challenge, true, labTask))
             {
                 Console.WriteLine(path + "|" + directory.ToString("N") + "|" + challenge.ToString("N"));
                 Console.Out.Flush();

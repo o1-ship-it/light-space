@@ -21,6 +21,7 @@ namespace LightSpace
         private bool busy;
         private uint watcherId;
         private int requested, acknowledged;
+        private int treeVersion;
         private string source = "", quality = "";
 
         internal string Source { get { lock (gate) return source; } }
@@ -74,6 +75,10 @@ namespace LightSpace
         // subsequent window has the same handle, caption, thread and class.
         private void OnChange(IntPtr hook, uint kind, IntPtr hwnd, int obj, int child, uint tid, uint time)
         {
+            // Bound to this PID and thread. A child HWND might be reused
+            // between observation and delivery, even with identical labels.
+            if (obj == 0 && child == 0 && (kind == ObjectDestroy || kind == ObjectCreate || kind == ObjectHide))
+                Interlocked.Increment(ref treeVersion);
             if (hwnd != target.Handle || obj != 0 || child != 0) return;
             if (kind == ObjectDestroy || kind == ObjectCreate) End(FrameError.InvalidTarget);
             if (kind == ObjectHide) End(FrameError.Hidden);
@@ -147,6 +152,12 @@ namespace LightSpace
                 }
                 CheckAlive();
             }
+        }
+
+        internal int ControlCheckpoint()
+        {
+            CheckEvents();
+            return Volatile.Read(ref treeVersion);
         }
 
         internal Bitmap Capture()

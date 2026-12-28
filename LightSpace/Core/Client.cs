@@ -13,6 +13,7 @@ namespace LightSpace
         private readonly Process process;
         private int id;
         private int disposed;
+        internal string Instructions { get; private set; }
         internal int ToolCount { get; private set; }
 
         internal Client()
@@ -25,7 +26,8 @@ namespace LightSpace
             process = Process.Start(start);
             try
             {
-                Call("initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "lightspace-local-test", version = "1" } });
+                var hello=Call("initialize", new { protocolVersion = "2025-06-18", capabilities = new { }, clientInfo = new { name = "lightspace-local-test", version = "1" } });
+                Instructions=Wire.Field(hello,"instructions") as string;
                 Send(new { jsonrpc = "2.0", method = "notifications/initialized" });
                 ToolCount = ((object[])Call("tools/list", new { })["tools"]).Length;
             }

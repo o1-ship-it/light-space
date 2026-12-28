@@ -27,10 +27,10 @@ namespace LightSpace
             }
         }
 
-        internal static NamedPipeServerStream Listen()
+        internal static NamedPipeServerStream Listen(bool companion = false)
         {
             using (var identity = WindowsIdentity.GetCurrent())
-                return Listen(Name, "D:P(A;;GA;;;" + identity.User.Value + ")");
+                return Listen(companion ? Name + "-pair" : Name, "D:P(A;;GA;;;" + identity.User.Value + ")");
         }
 
         internal static NamedPipeServerStream Listen(string pipeName, string dacl)

@@ -45,7 +45,7 @@ namespace LightSpace
             Require(owner.State().Space.IsAgent == agent, "Wrong note execution account");
             using (var client = new Client())
             {
-                Require(client.ToolCount == 22, "Incomplete catalog");
+                Require(client.ToolCount == 34, "Incomplete catalog");
                 Require(Equals(client.Tool("get_workspace_status", new { })["state"], "disconnected"), "Default grant");
                 Denied(client.Raw("read_note", new { workspace_id = "guess" }), "not_connected");
                 var pending = client.Tool("request_access", new { });
@@ -148,6 +148,23 @@ namespace LightSpace
         {
             try
             {
+                if (args.Length == 2 && args[0] == "--check-image") return ApplicationTests.CheckImage(args[1]);
+                if (args.Length == 1 && args[0] == "--app-expiry") return ApplicationTests.TicketExpiry();
+                if (args.Length > 0 && args[0] == "--real-shared") return RealSharedTests.Run(args);
+                if (args.Length > 0 && args[0] == "--shared-window") return SharedWindowTests.Run(args);
+                if (args.Length == 1 && args[0] == "--catalog") return ApplicationTests.Catalog();
+                if (args.Length == 1 && args[0] == "--input") return ApplicationTests.Input();
+                if (args.Length == 1 && args[0] == "--qt") return ApplicationTests.Qt();
+                if (args.Length == 1 && args[0] == "--mixed") return ApplicationTests.Mixed();
+                if (args.Length == 1 && args[0] == "--native-frame") return ApplicationTests.NativeFrames();
+                if (args.Length == 1 && args[0] == "--background") return ApplicationTests.Background();
+                if (args.Length==2 && args[0]=="--stage-human-editor") return ApplicationTests.PortableEditor(false,args[1]);
+                if (args.Length == 1 && args[0] == "--intent-editor") return ApplicationTests.PortableEditor(true);
+                if (args.Length == 1 && args[0] == "--current-editor") return ApplicationTests.PortableEditor(false,null,true);
+                if (args.Length == 1 && args[0] == "--portable-editor") return ApplicationTests.PortableEditor();
+                if (args.Length == 1 && args[0] == "--apps") return ApplicationTests.Run();
+                if (args.Length == 1 && args[0] == "--lab") return LabTests.RunAll();
+                if (args.Length == 1 && args[0] == "--lab-examples") return LabTests.Examples();
                 if (args.Length == 1 && args[0] == "--reader-audit")
                 {
                     AgentReaderTests.Run();
@@ -159,6 +176,11 @@ namespace LightSpace
                 if (args.Length == 1 && args[0] == "--read-docs-proxy") return DocumentationCheck.Run(true);
                 if (args.Length == 1 && args[0] == "--agent-codex") return CodexFixture.Run();
                 if (args.Length == 2 && args[0] == "--live-codex") return CodexFixture.Run(args[1]);
+                if (args.Length == 1 && args[0] == "--browser-forms")
+                {
+                    LiveTests.Run(false,false,false,true);
+                    return LiveTests.Run(true,false,false,true);
+                }
                 if (args.Length == 1 && args[0] == "--live-speed") return LiveSpeed.Run();
                 if (args.Length == 1 && args[0] == "--live-memory") return LiveSpeed.Run(true);
                 if (args.Length == 1 && new[] { "--live", "--live-agent", "--live-docs", "--live-agent-docs",
@@ -169,6 +191,7 @@ namespace LightSpace
                     AgentProtocolTests.Run();
                     return 0;
                 }
+                if (args.Length==1 && args[0]=="--closure") return PermissionTests.StatusAfterRelease();
                 bool smoke = args.Length == 1 && args[0] == "--agent-note";
                 bool agent = smoke || (args.Length == 1 && args[0] == "--agent");
                 if (!agent && args.Length != 0) return PrivateDesktop.Run(args);

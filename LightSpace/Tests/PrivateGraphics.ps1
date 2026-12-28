@@ -20,8 +20,12 @@ try {
     $created = Get-Item -LiteralPath $stageFolder -Force
     if ($created.FullName -ne (Join-Path $parentFolder $uniqueName) -or
         ($created.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected probe directory' }
-    # The build creates only executables at this level. Never descend into a folder.
-    foreach ($file in Get-ChildItem -LiteralPath $stageFolder -File -Filter '*.exe') {
+    # This fresh, single-use build may include the two local runtime kits.
+    # Never descend into a folder, follow links or erase unexpected data.
+    foreach ($file in Get-ChildItem -LiteralPath $stageFolder -File) {
+        if ($file.Extension -ne '.exe' -and $file.Name -notin @('LightSpace.Lab.zip','LightSpace.Native.zip')) {
+            throw 'Unexpected probe output'
+        }
         if ($file.DirectoryName -ne $created.FullName -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw 'Unexpected probe output'
         }

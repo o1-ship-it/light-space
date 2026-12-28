@@ -42,7 +42,7 @@ namespace LightSpace
             finally { pin.Free(); }
         }
 
-        internal AgentFolder(SecurityIdentifier account, Guid id, Guid challenge, bool create)
+        internal AgentFolder(SecurityIdentifier account, Guid id, Guid challenge, bool create, SecurityIdentifier lab = null)
         {
             if (account == null || account == AgentIdentity.Operator || id == Guid.Empty || challenge == Guid.Empty)
                 throw new InvalidOperationException("任务目录标识无效。");
@@ -65,12 +65,21 @@ namespace LightSpace
                     return;
                 }
                 string owner = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;" + AgentIdentity.Operator.Value + ")";
-                Reserve(Root, owner + "(A;OICI;0x1200a9;;;" + account.Value + ")");
+                // GetLongPathNameW in LLVM needs to enumerate the task ancestors.
+                // Only expose directory metadata to this task, never the files in them.
+                string traverse = lab == null ? "" : "(A;;0x1200a9;;;" + lab.Value + ")";
+                Reserve(Root, owner + traverse + "(A;OICI;0x1200a9;;;" + account.Value + ")");
                 try
                 {
                     // Allow creating content, but not replacing the work root.
-                    Reserve(Home, owner + "(A;;0x1200af;;;" + account.Value + ")(A;OICIIO;0x1301bf;;;" + account.Value + ")");
-                    foreach (var name in new[] { "Temp", "Local", "Roaming" }) Directory.CreateDirectory(Path.Combine(Home, name));
+                    Reserve(Home, owner + traverse + "(A;;0x1200af;;;" + account.Value + ")(A;OICIIO;0x1301bf;;;" + account.Value + ")");
+                    foreach (var name in new[] { "Temp", "Local", "Roaming" })
+                    {
+                        string child = Path.Combine(Home, name);
+                        if (lab != null && name == "Temp")
+                            Reserve(child, owner + traverse + "(A;OICI;0x1301bf;;;" + account.Value + ")");
+                        else Directory.CreateDirectory(child);
+                    }
                     foreach (string name in Components)
                     {
                         string source = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, name);
@@ -140,10 +149,32 @@ namespace LightSpace
             File.Delete(path);
         }
 
+        // Only the agent's own, generated work\Temp\job-<guid> children.
+        // Never accept cleanup locations from a program, document or client.
+        internal static void RemoveScratch(string path)
+        {
+            string root = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
+            string parent = Path.Combine(root, Work, "Temp");
+            string name = Path.GetFileName(path);
+            Guid id;
+            if (!name.StartsWith("job-", StringComparison.Ordinal) ||
+                !Guid.TryParseExact(name.Substring(4), "N", out id) ||
+                !String.Equals(Path.Combine(parent, name), path, StringComparison.OrdinalIgnoreCase) ||
+                !Path.GetFileName(root).StartsWith("LightSpace-Task-", StringComparison.Ordinal))
+                throw new IOException("Unexpected scratch directory");
+            for (int i = 0; ; i++)
+            {
+                try { RemoveTree(path, 0); return; }
+                catch (IOException) { if (i >= 10) throw; }
+                catch (UnauthorizedAccessException) { if (i >= 10) throw; }
+                Thread.Sleep(25);
+            }
+        }
+
         private static void RemoveTree(string path, int depth)
         {
             if (depth > 48) throw new IOException("临时目录层级超出预期。");
-            using (new AuthorizedFolder(path))
+            using (var folder = new AuthorizedFolder(path))
             {
                 foreach (var item in new DirectoryInfo(path).EnumerateFileSystemInfos())
                 {
@@ -151,6 +182,7 @@ namespace LightSpace
                         item.Name.EndsWith(".") || item.Name.EndsWith(" "))
                         throw new IOException("临时目录内出现链接或不明确的名称，已停止清理。");
                     if (item is DirectoryInfo) RemoveTree(item.FullName, depth + 1);
+                    else if ((item.Attributes & FileAttributes.ReadOnly) != 0) folder.DeleteReadOnlyScratch(item.Name);
                     else File.Delete(item.FullName);
                 }
             }

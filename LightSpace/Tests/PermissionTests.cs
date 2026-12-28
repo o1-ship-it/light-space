@@ -28,6 +28,10 @@ namespace LightSpace
 
         private static void Messages()
         {
+            Check(NativeSurface.IsAuxiliaryWindow("UAC_InputIndicatorOverlayWnd") &&
+                NativeSurface.IsAuxiliaryWindow("UAC Input Indicator") &&
+                !NativeSurface.IsAuxiliaryWindow("Qt6QWindowPopupDropShadowSaveBits") &&
+                !NativeSurface.IsAuxiliaryWindow("#32770"),"Application window filtering");
             foreach (var input in new[] { new byte[1], BitConverter.GetBytes(-1), BitConverter.GetBytes(Wire.MaxRequest + 1),
                 new byte[] { 2,0,0,0,0 } })
             {
@@ -40,9 +44,10 @@ namespace LightSpace
             using (var client = new Client())
             {
                 var expected = new[] { "request_access", "get_workspace_status", "list_workspaces", "list_authorized_resources",
-                    "list_windows", "capture_window", "capture_workspace", "read_note", "update_note", "list_files",
+                    "list_windows", "capture_window", "list_app_windows", "select_app_window", "app_pointer", "list_key_targets", "app_key", "list_app_commands", "invoke_app_command", "capture_app_overview", "capture_workspace", "read_note", "update_note", "list_files",
                     "read_file", "write_output", "list_pages", "open_page", "read_page", "scroll_page",
-                    "inspect_controls", "invoke_control", "set_control_text", "pause_workspace", "revoke_permission", "stop_workspace" };
+                    "inspect_controls", "invoke_control", "set_control_text", "read_lab_input", "submit_program", "get_run_result",
+                    "create_report", "pause_workspace", "revoke_permission", "stop_workspace" };
                 var tools = (object[])client.Call("tools/list", new { })["tools"];
                 Check(client.ToolCount == expected.Length && tools.Length == expected.Length &&
                     new HashSet<string>(tools.Cast<Map>().Select(tool => (string)tool["name"])).SetEquals(expected), "Unexpected tool catalog");
@@ -56,7 +61,169 @@ namespace LightSpace
                 }
                 Check(Equals(client.Tool("get_workspace_status", new { })["state"], "disconnected"), "Invalid access connected");
             }
-            Console.WriteLine("PASS: 22 named tools, framing, no task, no raw commands or unrecognized parameters");
+            Console.WriteLine("PASS: 34 named tools, framing, no task, no raw commands or unrecognized parameters");
+        }
+
+        private static void RevokeAtChangeDeadline()
+        {
+            long tick=0;
+            using(var owner=new Coordinator(()=>Interlocked.Read(ref tick)))
+            {
+                owner.Start(new Options {Kind=SpaceKind.Files,Minutes=30,SampleFiles=true,AllowOutputs=true});
+                var initial=Wire.Decode(Wire.Encode(new {mode="files",purpose="检查",duration_minutes=5,
+                    permissions=new[]{"read"},require_agent=false}));
+                var edit=Wire.Decode(Wire.Encode(new {mode="files",purpose="追加",duration_minutes=5,
+                    workspace_id=owner.State().Space.Id,permissions=new[]{"read","write"},require_agent=false}));
+                foreach(var order in new[]{"withdraw","timer","deadline","decline","late"})
+                {
+                    var c=new Connection();
+                    owner.Invoke(c,"request_access",initial);
+                    owner.Authorize(c.Code,Rights.Read,false);
+                    Check(!(owner.Invoke(c,"request_access",edit) is ToolFailure),"Amendment refused");
+                    lock(Field<object>(owner,"gate"))
+                    {
+                        Interlocked.Add(ref tick,order=="deadline" ? 300000 : order=="decline" ? 119999 : 120000);
+                        if(order=="timer") owner.Invoke(c,"get_workspace_status",new Map());
+                        if(order=="late" || order=="decline")
+                        {
+                            bool timedOut;
+                            Check(owner.DeclineChange(c.Code,out timedOut) && timedOut==(order=="late") &&
+                                c.ChangeResult==(order=="late" ? "expired" : "declined") &&
+                                c.Approved && c.Rights==Rights.Read && c.Until==c.OriginalUntil,"Bad change decision");
+                        }
+                        string reason;
+                        Check(owner.RevokeConnection(c.LocalId,out reason) && c.EndReason==reason &&
+                            reason==(order=="deadline" ? "expired" : "revoked"),
+                            "Wrong final reason for "+order);
+                        Check(c.Released && !owner.CanDeliver(c) && c.Rights==Rights.None &&
+                            !owner.DeclineChange(c.Code) && owner.State().Code==null,"Revoked grant revived");
+                    }
+                }
+            }
+            Console.WriteLine("PASS amendment deadline, both withdrawal orders, grant expiry, timely and late refusal");
+        }
+
+        private static void NotificationAfterOpen()
+        {
+            bool visible=true;
+            var noticeState=new ManagerForm.ApprovalNotice();
+            int alerts=0;
+            var s=new Snapshot {Code="FIRST",PairSeconds=120};
+            Action show=delegate { visible=true; };
+            Action<string,string> notice=delegate(string title,string text) {
+                Check(visible && text.Contains(s.Code) && text.Contains(s.PairSeconds+" 秒") &&
+                    title.Contains("追加")==s.Changing,"Wrong or invisible approval notification");
+                ++alerts;
+            };
+            noticeState.TrySend(s,0,show,notice);
+            visible=false; // User opens the initial request from the system tray.
+            noticeState.TrySend(s,0,show,notice);
+            s.Approved=true;
+            s.Code="ROTATED";
+            noticeState.TrySend(s,0,show,notice);
+            Check(!visible && alerts==1,"Repeated an old or approved request");
+            s.Code="NEXT";
+            s.Approved=false;
+            s.Changing=true;
+            s.PairSeconds=105;
+            noticeState.TrySend(s,0,show,notice);
+            Check(visible && alerts==2,"No second prompt after first was opened");
+            visible=false;
+            noticeState.TrySend(s,0,show,notice);
+            Check(!visible && alerts==2,"Reissued the same change");
+            Console.WriteLine("PASS notification dispatch after opening initial request; simulated tray, no repeated prompt");
+            var second=new ManagerForm.ApprovalNotice();
+            int calls=0;
+            Action fail=delegate { calls++; throw new System.ComponentModel.Win32Exception(); };
+            Check(!second.TrySend(s,0,fail,notice) && !second.TrySend(s,1999,fail,notice) && calls==1,
+                "Icon failure retried too soon");
+            Check(!second.TrySend(s,2000,show,delegate {fail();}) && visible && calls==2,
+                "Failed balloon hid the recovery icon");
+            Check(!second.TrySend(s,5999,show,notice) && second.TrySend(s,6000,show,notice) &&
+                !noticeState.TrySend(s,7000,show,notice) && alerts==3,"Paired retry or duplicate");
+            s.Code="NEW";
+            foreach(long tick in new long[]{0,2000,6000,12000,30000}) second.TrySend(s,tick,fail,notice);
+            Check(calls==5,"Unbounded notification retries");
+            s.Code="FRESH";
+            Check(second.TrySend(s,0,show,notice) && alerts==4,"Old retry budget blocked new decision");
+            Console.WriteLine("PASS independent notice state, icon failure, retained icon, bounded recovery and new request");
+        }
+
+        internal static int StatusAfterRelease()
+        {
+            ModePolicy();
+            NotificationAfterOpen();
+            RevokeAtChangeDeadline();
+            long tick=100;
+            using(var owner=new Coordinator(()=>Interlocked.Read(ref tick)))
+            using(var server=new AccessServer(owner))
+            {
+                Check(SpinWait.SpinUntil(()=>server.Available,3000),"Test pipe unavailable");
+                using(var client=new Client())
+                {
+                    var ask=new {mode="application",prepare=true,app_name="模拟编辑器",
+                        purpose="仅核对样本",require_agent=true,permissions=new[]{"read"},duration_minutes=5};
+                    foreach(var reason in new[]{"declined","expired","revoked"})
+                    {
+                        bool grant=reason=="revoked";
+                        if(grant) owner.Start(new Options {Kind=SpaceKind.Files,Minutes=5,SampleFiles=true});
+                        var proposal=client.Tool("request_access",grant ? (object)new {} : ask);
+                        string code=(string)proposal["code"];
+                        if(grant) owner.Authorize(code,Rights.Read,false);
+                        var delay=Task.Run(delegate {
+                            Thread.Sleep(160);
+                            if(reason=="expired") Interlocked.Add(ref tick,120001);
+                            else Check(owner.Revoke(code),"Release failed");
+                        });
+                        if(grant) delay.Wait();
+                        var status=client.Tool("get_workspace_status",grant ? (object)new {} : new {mode="application",wait_seconds=3});
+                        delay.Wait();
+                        Check(Equals(status["state"],"disconnected") && status.Count==2 &&
+                            Equals(Wire.Field(status,"reason"),reason) && owner.State().Code==null,
+                            "Unexpected terminal metadata for "+reason+": "+Wire.Encode(status));
+                        Check(client.Tool("get_workspace_status",new {}).Count==1,"Replayed old terminal state");
+                        if(grant) owner.Stop("仅测试状态");
+                    }
+                }
+            }
+            Console.WriteLine("PASS: real MCP pending decline, timer expiry, revoke, no data or replay");
+            return 0;
+        }
+
+        private static void ModePolicy()
+        {
+            foreach (string mode in new[]{"window","browser","application","files","lab"})
+            foreach (string route in new[]{"independent","current_user","shared_window","unknown","",null})
+            foreach (bool agent in new[]{true,false})
+            {
+                var args=new Map{{"mode",mode},{"permissions",new object[]{"read"}},{"purpose","测试模式"},
+                    {"duration_minutes",3},{"require_agent",agent},{"execution_mode",route},{"prepare",true}};
+                bool valid=mode=="window" ? route=="shared_window" && !agent :
+                    (mode=="browser" || mode=="application") && route==(agent?"independent":"current_user");
+                Check(Operation.Valid("request_access",args)==valid,"route combination");
+                if(valid)
+                {
+                    var proposal=new Proposal(args);
+                    Check(proposal.AllowsIdentity(agent) && !proposal.AllowsIdentity(!agent),"route identity");
+                    var legacy=new Map(args);
+                    legacy.Remove("execution_mode");
+                    Check(!proposal.Matches(new Proposal(legacy)),"route lost during retry");
+                }
+                args["app_name"]="图形工作台";
+                Check(Operation.Valid("request_access",args)==(valid && mode=="application"),"named route");
+                args.Remove("app_name");
+                args["start_url"]="https://example.org/";
+                Check(Operation.Valid("request_access",args)==(valid && mode=="browser" && agent),"site identity");
+                args.Remove("start_url");
+                args.Remove("require_agent");
+                Check(!Operation.Valid("request_access",args),"implicit account");
+            }
+            var old=new Map{{"mode","application"},{"permissions",new object[]{"read"}},{"purpose","旧版"},
+                {"duration_minutes",3},{"require_agent",false},{"app_name","测试"},{"prepare",true}};
+            Check(!Operation.Valid("request_access",old),"legacy false cannot launch named app");
+            old["require_agent"]=true;
+            Check(Operation.Valid("request_access",old),"legacy independent proposal");
+            Console.WriteLine("PASS explicit route/identity matrix, legacy named launch and site binding");
         }
 
         private static void PendingExpiry()
@@ -84,9 +251,13 @@ namespace LightSpace
             {
                 var request = new { mode = "files", purpose = "整理样本甲", permissions = new[] { "read", "write" }, duration_minutes = 3 };
                 var schema = (Map)((Map)((object[])client.Call("tools/list", new { })["tools"])[0])["inputSchema"];
-                Check(((Map)schema["properties"]).Count == 6 && ((object[])schema["required"]).Length == 0, "Proposal schema missing");
+                Check(((Map)schema["properties"]).Count == 11 && ((Map)schema["properties"]).ContainsKey("execution_mode") && ((object[])schema["required"]).Length == 0, "Proposal schema missing");
                 foreach (var bad in new object[] {
-                    new { purpose = "x" }, new { mode = "files", purpose = "x", permissions = new[] { "read" }, duration_minutes = 1, approved = true },
+                    new { mode="application",purpose="x",app_name=@"C:\test.exe",prepare=true,require_agent=true,duration_minutes=1,permissions=new[]{"read"} },
+                new { mode="application",purpose="x",app_name="程序",prepare=true,require_agent=false,duration_minutes=1,permissions=new[]{"read"} },
+                new { mode="browser",purpose="x",start_url="https://example.org/?token=sample",prepare=true,require_agent=true,duration_minutes=1,permissions=new[]{"read"} },
+                new { mode="window",purpose="x",prepare=true,require_agent=true,duration_minutes=1,permissions=new[]{"read","interact"} },
+                new { purpose = "x" }, new { mode = "files", purpose = "x", permissions = new[] { "read" }, duration_minutes = 1, approved = true },
                     new { mode = "files", purpose = "x", permissions = new[] { "read" }, duration_minutes = 1, require_agent = "true" },
                     new { require_agent = true },
                     new { mode = "files", purpose = "x", permissions = new[] { "read" }, duration_minutes = 61 },
@@ -126,11 +297,58 @@ namespace LightSpace
                 Check((int)state["expiresIn"] <= 60 && (int)client.Tool("list_authorized_resources", id)["expiresIn"] <= 60 &&
                     ((object[])state["permissions"]).Length == 1, "Grant not narrowed");
                 Reject(client.Raw("write_output", new { workspace_id = id.workspace_id, name = "x.txt", text = "x" }), "not_granted");
-                client.Tool("revoke_permission", new { workspace_id = id.workspace_id, permission = "all" });
+                var ack=client.Tool("revoke_permission", new { workspace_id = id.workspace_id, permission = "all" });
+                Check(Equals(ack["revoked"],"all") && Equals(client.Tool("get_workspace_status",new {})["state"],"disconnected"),
+                    "Missing full revocation acknowledgement");
+                Check(Equals(Wire.Field(client.Raw("list_files",id),"isError"),true),"Old task accessible after release");
                 Check(owner.State().Code == null && owner.State().Space.Valid, "Completion should release only assistant");
             }
             owner.Stop("申请验收");
             Console.WriteLine("PASS: structured MCP push, unsafe requests, scope, conflict, reduced approval and completion");
+        }
+
+        private static void PendingChange()
+        {
+            long tick=50;
+            using(var c=new Coordinator(()=>Interlocked.Read(ref tick)))
+            {
+                var a=new Connection();
+                c.Start(new Options {Kind=SpaceKind.Files,Minutes=15,SampleFiles=true,AllowOutputs=true});
+                var space=c.State().Space;
+                var ask=Wire.Decode(Wire.Encode(new{mode="files",purpose="读样本",duration_minutes=6,
+                    permissions=new[]{"read"},require_agent=false}));
+                c.Invoke(a,"request_access",ask);
+                string first=a.Code;
+                c.Authorize(first,Rights.Read,false);
+                var extension=Wire.Decode(Wire.Encode(new {mode="files",purpose="生成样本结果",duration_minutes=10,
+                    permissions=new[]{"read","write"},require_agent=false,workspace_id=space.Id}));
+                var wrong=new Map(extension);
+                wrong["require_agent"]=true;
+                Check(c.Invoke(a,"request_access",wrong) is ToolFailure && c.State().Approved,"Changed identity");
+                wrong=new Map(extension);
+                wrong["workspace_id"]=Guid.NewGuid().ToString("N");
+                Check(c.Invoke(a,"request_access",wrong) is ToolFailure && c.State().Approved,"Wrong task");
+                Check(c.Invoke(new Connection(),"request_access",extension) is ToolFailure,"Different connection");
+                c.Pause(true);
+                Check(c.Invoke(a,"request_access",extension) is ToolFailure,"Paused grant");
+                c.Pause(false);
+                Check(!(c.Invoke(a,"request_access",extension) is ToolFailure) && !c.State().Approved,"Unexpected grant");
+                bool invalid=false;
+                try { c.Authorize(first,Rights.Read|Rights.Write,false); } catch(InvalidOperationException) { invalid=true; }
+                string second=a.Code;
+                Interlocked.Add(ref tick,60000);
+                Check(invalid && !(c.Invoke(a,"request_access",extension) is ToolFailure) &&
+                    second==a.Code && c.State().PairSeconds==60,"Old consent or replay extended grant");
+                Interlocked.Add(ref tick,60001);
+                var status=c.Invoke(a,"get_workspace_status",new Map());
+                Check(!(status is ToolFailure) && c.State().Space==space && c.State().Approved && a.Code!=second &&
+                    a.Rights==Rights.Read && a.ChangeResult=="expired" && c.State().PairSeconds==240,"Timeout expanded rights");
+                Check(!(c.Invoke(a,"request_access",extension) is ToolFailure),"Change was lost");
+                c.Authorize(a.Code,Rights.Read|Rights.Write,false,10);
+                Check(c.State().Approved && c.State().PairSeconds==240 && a.Rights==(Rights.Read|Rights.Write),
+                    "Reauthorization extended connection");
+            }
+            Console.WriteLine("PASS consent change: wrong pipe, ID, identity, pause, old code, pending replay, timeout, deadline");
         }
 
         private static void GrantExpiry()
@@ -275,6 +493,7 @@ namespace LightSpace
             PendingExpiry();
             PushRequests(owner);
             GrantExpiry();
+            PendingChange();
             ConcurrentRevocation(owner);
             PreviewPriority(owner);
         }

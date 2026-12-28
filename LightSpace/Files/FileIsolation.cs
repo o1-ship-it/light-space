@@ -97,15 +97,20 @@ namespace LightSpace
             }
         }
 #else
-        internal static SafeFileHandle BootstrapToken(SecurityIdentifier taskSid)
+        internal static SafeFileHandle BootstrapToken(SecurityIdentifier taskSid, SecurityIdentifier scratch = null)
         {
             using (var identity = WindowsIdentity.GetCurrent())
             {
                 if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     throw new FileGrantException("请用普通权限运行轻境后再创建文件任务。");
-                var token = Restrict(identity, taskSid, new SecurityIdentifier("S-1-5-12"),
+                var restrictions = new System.Collections.Generic.List<SecurityIdentifier>
+                {
+                    taskSid, new SecurityIdentifier("S-1-5-12"),
                     new SecurityIdentifier(WellKnownSidType.WorldSid, null),
-                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null));
+                    new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null)
+                };
+                if (scratch != null) restrictions.Add(scratch);
+                var token = Restrict(identity, restrictions.ToArray());
                 try
                 {
                     // Restrict new kernel objects to SYSTEM, this user and this task.

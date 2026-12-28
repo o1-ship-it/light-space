@@ -154,11 +154,19 @@ namespace LightSpace
         // Pass opaque strings in the protocol's argument array, never splice them into a script.
         private string Script(string function, params string[] args)
         {
+            return CallScript(null,function,args);
+        }
+
+        // Creating an isolated world or checking the location can take time.
+        // Ask the manager again at the last boundary before dispatching an edit.
+        private string CallScript(Func<bool> confirm, string function, params string[] args)
+        {
             Map result;
             if (firefox != null)
             {
                 var payload = new { functionDeclaration = function, target = new { context, sandbox = "LightSpace" },
                     awaitPromise = true, arguments = Array.ConvertAll(args, arg => new { type = "string", value = arg }) };
+                if (confirm != null && !confirm()) throw new LiveFailure("expired");
                 var data = firefox.Command("script.callFunction", payload);
                 if (!Equals(data["type"], "success")) throw new LiveFailure("result");
                 result = (Map)data["result"];
@@ -167,6 +175,7 @@ namespace LightSpace
             {
                 var frame = ChromeFrame();
                 var world = chromium.Call("Page.createIsolatedWorld", new { frameId = (string)frame["id"], worldName = "LightSpace" });
+                if (confirm != null && !confirm()) throw new LiveFailure("expired");
                 var data = chromium.Call("Runtime.callFunctionOn", new {
                     functionDeclaration = function, executionContextId = world["executionContextId"],
                     returnByValue = true, awaitPromise = true, arguments = Array.ConvertAll(args, arg => new { value = arg })
@@ -198,12 +207,18 @@ namespace LightSpace
 
         public void Act(string id, string action, string text)
         {
+            Act(id,action,text,()=>true);
+        }
+
+        internal void Act(string id, string action, string text, Func<bool> confirm)
+        {
             Target target;
             if (!ids.TryGetValue(id, out target) || target.Action != action) throw new LiveFailure("stale");
             LiveCommon.CheckText(text);
             CheckLocation();
             ids.Clear();
-            string state = Script(Apply, target.Key, action, text, Wire.Encode(hosts));
+            if (confirm == null) throw new LiveFailure("expired");
+            string state = CallScript(confirm, Apply, target.Key, action, text, Wire.Encode(hosts));
             if (state != "ok") throw new LiveFailure(state == "scope" ? "scope" : state == "stale" ? "stale" : "result");
         }
 

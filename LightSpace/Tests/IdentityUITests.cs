@@ -30,7 +30,11 @@ namespace LightSpace
             Check(manager.Controller.State().Space == null, "Expected idle test manager");
             // Do not show the window picker here. Without a Show event it never enumerates windows.
             using (var window = new TaskDialog(SpaceKind.Window, null, () => true, true))
-                Check(!Children(window).OfType<CheckBox>().Any(), "Unexpected account switch in window sharing");
+                {
+                var controls=Children(window).OfType<CheckBox>().ToArray();
+                Check(controls.Length==1 && !controls[0].Checked && controls[0].Text.StartsWith("允许申请读取和操作控件") &&
+                    !window.Choices.UseAgent && !window.Choices.AllowWindowControls, "Unexpected account switch or implicit window control");
+            }
 
             foreach (var kind in new[] { SpaceKind.Note, SpaceKind.Files, SpaceKind.Reader })
             {

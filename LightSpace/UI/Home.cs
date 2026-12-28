@@ -10,11 +10,11 @@ namespace LightSpace
         private readonly int index;
         private static readonly Glyph[] icons = { Glyph.Note, Glyph.Folder, Glyph.Picture, Glyph.Book, Glyph.Globe, Glyph.Application };
         private static readonly string[] first = {
-            "给助手一张独立的便笺。", "把选定的文本交给助手整理。", "仅共享一个指定窗口的画面。", "在专用视图中阅读静态正文。",
-            "Firefox 使用独立账户", "启动新的经典 Windows 程序" };
+            "给助手一张独立的便笺。", "把选定的文本交给助手整理。", "共享已有窗口，前台操作让位", "在专用视图中阅读静态正文。",
+            "独立 Firefox 或当前账户浏览器", "独立账户优先，可选同账户后台" };
         private static readonly string[] second = {
-            "可编辑、翻页和保存画面", "原件只读，结果由你另存", "支持遮挡截图和定时预览", "从离线示例或公开网址开始",
-            "也可用当前账户运行 Chrome 或 Edge", "独立桌面，使用当前账户的文件权限" };
+            "可编辑、翻页和保存画面", "原件只读，结果由你另存", "只共享你选的一扇，停止后仍保留", "从离线示例或公开网址开始",
+            "Chrome 和 Edge 使用你的文件权限", "同账户运行不隔离文件权限" };
 
         internal LaunchCard(int i) : base(Workspace.Label((SpaceKind)i), Tone.Normal, icons[i])
         {
@@ -45,19 +45,145 @@ namespace LightSpace
         }
     }
 
+    // A proposal alone never creates a workspace. The local operator selects
+    // the target first, then reviews the actual identity and effective rights.
+    internal sealed class SetupRequest : Surface
+    {
+        private readonly Label title, code, purpose, details, hint, policy;
+        private readonly ActionButton choose, reject, library;
+        private AppEntry match;
+        private Proposal shown;
+        private readonly TextBox target;
+        private readonly CheckBox currentConsent;
+        private bool CurrentQuick { get { return quick && shown!=null && shown.ExecutionMode=="current_user"; } }
+        private bool quick;
+        private string current;
+        private SpaceKind mode;
+        internal SetupRequest(ManagerForm manager)
+        {
+            Fill=Color.White;
+            Stroke=Ui.Border;
+            title=Ui.TextLabel(this,"",21,true);
+            code=Ui.TextLabel(this,"",20,true,Ui.Deep);
+            code.TextAlign=ContentAlignment.MiddleRight;
+            purpose=Ui.TextLabel(this,"",16,true);
+            purpose.UseMnemonic=false;
+            details=Ui.TextLabel(this,"",15,false,Ui.Deep);
+            hint=Ui.TextLabel(this,"",14,false,Ui.Muted);
+            policy=Ui.TextLabel(this,"",14,false,Ui.Muted);
+            target=Ui.Input(this,false,true);
+            target.AccessibleName="核对本次启动目标";
+            library=Ui.Button(this,"应用库",delegate
+            {
+                if (shown==null) return;
+                using (var dialog=new AppLibraryDialog(shown.AppName)) dialog.ShowDialog(manager);
+                shown=null;
+                manager.Sync();
+            },Tone.Normal,Glyph.Folder);
+            currentConsent=Ui.Check(this,"本次用我的账户");
+            currentConsent.ForeColor=Ui.Amber;
+            currentConsent.Visible=false;
+            choose=Ui.Button(this,"选择目标",async delegate
+            {
+                var check=manager.Controller.State();
+                if(current==null || check.Code!=current || check.Request!=shown || check.Space!=null) return;
+                if(!quick) { manager.Choose(mode); return; }
+                if(CurrentQuick && (!currentConsent.Checked || match==null || match.Draw)) return;
+                try
+                {
+                    var options = match!=null ? match.Launch(shown) : new Options {
+                        Kind=SpaceKind.Browser, UseAgent=true, Engine="firefox", Pages=new[]{shown.StartUrl}, Minutes=shown.Minutes };
+                    if(!shown.AllowsIdentity(options.UseAgent)) throw new InvalidOperationException("运行账户与申请不符。");
+                    // A failed launch must not pre-consent a second attempt.
+                    currentConsent.Checked=false;
+                    await manager.BeginTask(options,current);
+                }
+                catch(InvalidOperationException ex) { manager.Report(ex.Message,true); }
+            },Tone.Accent,Glyph.Next);
+            currentConsent.CheckedChanged+=delegate { if(CurrentQuick) choose.Enabled=currentConsent.Checked; };
+            reject=Ui.Button(this,"拒绝",delegate
+            {
+                if(current!=null && !manager.Controller.Revoke(current)) manager.Report("申请已变化，请核对当前连接。",true);
+                manager.Sync();
+            },Tone.Danger);
+            Resize+=delegate
+            {
+                int w=Ui.L(Width),h=Ui.L(Height),gap=h<395?20:30;
+                title.Place(gap,gap,w-2*gap-163,36);
+                code.Place(w-gap-161,gap,161,36);
+                purpose.Place(gap,gap+48,w-2*gap,54);
+                details.Place(gap,gap+110,w-2*gap,40);
+                hint.Place(gap,gap+151,w-2*gap,29);
+                target.Place(gap,gap+183,w-2*gap,30);
+                policy.Place(gap,gap+215,w-2*gap,Math.Max(25,h-gap*2-258));
+                library.Place(gap,h-gap-40,108,40);
+                currentConsent.Place(gap+118,h-gap-40,Math.Max(0,w-2*gap-390),40);
+                choose.Place(w-gap-156,h-gap-40,156,40);
+                reject.Place(w-gap-266,h-gap-40,98,40);
+            };
+        }
+
+        internal void UpdateRequest(Snapshot state)
+        {
+            var request=state.Request;
+            if(current!=state.Code || shown!=request) currentConsent.Checked=false;
+            current=state.Code;
+            mode=(SpaceKind)Enum.Parse(typeof(SpaceKind),request.Mode,true);
+            var label=Workspace.Label(mode);
+            bool failed=false;
+            if (shown!=request)
+            {
+                match=null;
+                shown=request;
+                if (request.AppName!=null)
+                    try {match=AppLibrary.Local.Lookup(request.AppName);}
+                    catch {failed=true;}
+                quick=match!=null || request.StartUrl!=null;
+                target.Text=match!=null ? match.Detail :
+                    request.StartUrl!=null ? request.StartUrl :
+                    request.AppName!=null ? (failed ? "本机记录不可用" : "未匹配名称。可在应用库中添加，或手动选择本次程序。") :
+                    mode==SpaceKind.Window ? "只共享本人指定的一扇窗口。关闭共享不会结束外部程序。" : "由本人选择本次目标。";
+                target.Select(0,0);
+            }
+            bool conflict=CurrentQuick && match!=null && match.Draw;
+            currentConsent.Visible=CurrentQuick && !conflict;
+            choose.Enabled=!conflict && (!CurrentQuick || currentConsent.Checked);
+            target.Visible=true;
+            library.Visible=mode==SpaceKind.Application;
+            title.Set(request.AppName!=null ? (AppLibrary.Temporary ? "临时联调 · " : "启动申请 · ")+request.AppName : request.StartUrl!=null ? "Firefox · "+new Uri(request.StartUrl).Host : "准备"+label);
+            code.Set(current);
+            purpose.Set("助手说明    "+request.Purpose);
+            details.Set("申请    "+Coordinator.Describe(request.Requested)+"    ·    "+request.Minutes+" 分钟"+
+                ((request.Requested & Rights.View)==0 ? "" : request.Single ? "    ·    仅一张图" : "    ·    多次取图"));
+            bool own=request.ExecutionMode=="current_user";
+            string identity=mode==SpaceKind.Window ? "已有窗口共享 · 当前账户" :
+                own ? "同账户后台 · 当前账户" : request.RequireAgent ? "独立账户 · LightSpaceAgent" : "请在下一步确认执行账户";
+            hint.Set(identity+"    ·    核对码剩余 "+state.PairSeconds+" 秒");
+            hint.ForeColor=policy.ForeColor=own || mode==SpaceKind.Window ? Ui.Amber : Ui.Muted;
+            policy.Set(conflict ? "这条记录要求独立账户绘制 .NET 窗口。请拒绝并重新申请独立账户。" :
+                own ? "不隔离文件权限。程序可以用你的权限读写文件和访问网络。仅在信任该程序时批准。" :
+                quick ? request.StartUrl!=null ? "将访问以上网址，同主机下的内容也可能加载。请核对完整地址。" :
+                (AppLibrary.Temporary ? "仅限本次联调。程序可联网，断开时自动关闭临时任务。" : "仅授予列出的权限。程序可联网，新增操作需另行批准。") :
+                mode==SpaceKind.Window ? "由你选择一扇窗口。控件操作可能修改真实内容，窗口处于前台时暂停操作。" :
+                "尚未授权。请先选择目标并核对权限。");
+            choose.Set(CurrentQuick ? "批准同账户启动" : quick ? "批准并启动" : mode==SpaceKind.Browser ? "选择浏览器" : mode==SpaceKind.Application ? "选择应用" : "选择目标");
+        }
+    }
+
     internal sealed class Home : Surface
     {
         private readonly Surface intro;
         private readonly Label title, note;
-        private readonly ActionButton quick;
+        private readonly ActionButton quick, lab;
         private readonly LaunchCard[] cards = new LaunchCard[6];
         internal Home(ManagerForm host)
         {
             intro = this.Add(new Surface { Fill = Ui.Hex(0xe0f1ec), Radius = 15 });
-            title = Ui.TextLabel(intro, "选择一项后台任务", 18, true, Ui.Deep);
+            title = Ui.TextLabel(intro, "浏览器和应用可一起开", 18, true, Ui.Deep);
             note = Ui.TextLabel(intro, "", 14, false, Ui.Deep);
-            quick = Ui.Button(intro, "快速体验", async delegate { await host.BeginTask(new Options { Kind = SpaceKind.Note, Minutes = 3, UseAgent = false }); }, Tone.Accent, Glyph.Play);
-            int[] order = { 4, 5, 0, 1, 2, 3 };
+            lab = Ui.Button(intro, "实验室 · 代码与报告", delegate { host.Choose(SpaceKind.Lab); }, Tone.Accent, Glyph.Play);
+            quick = Ui.Button(intro, "快速体验", async delegate { await host.BeginTask(new Options { Kind = SpaceKind.Note, Minutes = 3, UseAgent = false }); }, Tone.Normal);
+            int[] order = { 4, 5, 2, 0, 1, 3 };
             for (int i = 0; i < cards.Length; i++)
             {
                 int index = order[i];
@@ -74,10 +200,13 @@ namespace LightSpace
             int top = h < 440 ? 68 : 88;
             int left = h < 440 ? 16 : 23;
             intro.Place(0, 0, w, top);
-            title.Place(left, top / 2 - 30, w - 174, 30);
-            note.Set(w >= 620 ? "每次只运行一项。快速体验将用当前账户打开三分钟便笺。" : "快速体验将用当前账户打开三分钟便笺。");
-            note.Place(left, top / 2 + 2, w - 174, 25);
-            quick.Place(w - left - 122, top / 2 - 20, 122, 40);
+            int labWidth = w >= 670 ? 188 : 167;
+            int controls = labWidth + 113 + left;
+            title.Place(left, top / 2 - 30, w - controls - left - 8, 30);
+            note.Set(w >= 735 ? "快速体验会用当前账户打开三分钟便笺。" : "快速体验使用当前账户。");
+            note.Place(left, top / 2 + 2, w - controls - left - 8, 25);
+            lab.Place(w - controls, top / 2 - 20, labWidth, 40);
+            quick.Place(w - left - 103, top / 2 - 20, 103, 40);
             int cw = (w - gap) / 2, ch = (h - top - 3 * gap) / 3;
             for (int i = 0; i < cards.Length; i++)
                 cards[i].Place((i % 2) * (cw + gap), top + gap + (i / 2) * (ch + gap), cw + (i % 2) * ((w - gap) % 2), ch);
@@ -87,6 +216,7 @@ namespace LightSpace
     internal sealed class Rail : Panel
     {
         internal readonly ActionButton[] Navigation = new ActionButton[3];
+        internal readonly ActionButton Pair;
         private readonly ActionButton help, original, tray;
         internal Rail(ManagerForm host)
         {
@@ -99,6 +229,8 @@ namespace LightSpace
                 int index = i;
                 Navigation[i] = Ui.Button(this, text[i], delegate { host.Navigate(index); }, Tone.Rail, glyphs[i]);
             }
+            Pair = Ui.Button(this, "并行任务", delegate { host.PairCommand(); }, Tone.Rail, Glyph.Next);
+            Pair.Visible = false;
             original = Ui.Button(this, "打开轻截图", delegate { host.LaunchOriginal(); }, Tone.Rail, Glyph.Picture);
             help = Ui.Button(this, "使用说明", delegate { host.OpenHelp(); }, Tone.Rail, Glyph.Help);
             tray = Ui.Button(this, "放入托盘", delegate { host.HideToTray(); }, Tone.Rail, Glyph.Tray);
@@ -106,6 +238,7 @@ namespace LightSpace
             {
                 int w = Ui.L(Width), h = Ui.L(Height);
                 for (int i = 0; i < 3; i++) Navigation[i].Place(12, 106 + i * 50, w - 24, 43);
+                Pair.Place(12, 256, w - 24, Math.Max(0,Math.Min(43, h - 425)));
                 original.Place(12, h - 169, w - 24, 40);
                 help.Place(12, h - 124, w - 24, 40);
                 tray.Place(12, h - 79, w - 24, 40);
@@ -121,7 +254,7 @@ namespace LightSpace
             Ui.Draw(e.Graphics, "轻境", 23, true, Color.White, Ui.Box(left + 49, 20, w - 62, 33));
             Ui.Draw(e.Graphics, "LightSpace", 13, false, Ui.Hex(0xa5c4ca), Ui.Box(left + 50, 52, w - 63, 20));
             using (var p = new Pen(Ui.RailOn))
-                e.Graphics.DrawLine(p, Ui.U(24), Ui.U(h - 189), Width - Ui.U(24), Ui.U(h - 189));
+                e.Graphics.DrawLine(p, Ui.U(24), Ui.U(Math.Max(304,h - 189)), Width - Ui.U(24), Ui.U(Math.Max(304,h - 189)));
         }
     }
 

@@ -10,7 +10,8 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 namespace LightSpace
 {
     // Internal to one authenticated manager/agent channel. No serialized Options,
-    // Windows handles, reflected method names, commands, or desktop identifiers.
+    // reflected method names, shell commands or desktop identifiers. The Lab handshake
+    // alone carries a wait-only cancel event duplicated into the verified process.
     internal static class AgentProtocol
     {
         internal static void Check(bool valid)
@@ -84,7 +85,7 @@ namespace LightSpace
             return PackPixels(Expected(kind), source);
         }
 
-        internal static string PackPixels(Size size, Bitmap source)
+        internal static byte[] ReadPixels(Size size, Bitmap source)
         {
             Check(source.Size == size);
             Check(size.Width > 0 && size.Width <= 4096 && size.Height > 0 && size.Height <= 4096 && size.Width * size.Height <= 2200000);
@@ -97,6 +98,12 @@ namespace LightSpace
             }
             finally { source.UnlockBits(bits); }
             for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 0;
+            return pixels;
+        }
+
+        internal static string PackPixels(Size size, Bitmap source)
+        {
+            byte[] pixels = ReadPixels(size,source);
             using (var output = new MemoryStream())
             {
                 using (var compressed = new DeflateStream(output, CompressionMode.Compress, true))

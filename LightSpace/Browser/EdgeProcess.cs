@@ -234,9 +234,11 @@ namespace LightSpace
                     if (Directory.Exists(folder)) DeleteProfile(new DirectoryInfo(folder));
                     return;
                 }
-                catch (IOException) { if (attempt >= 9) break; }
-                catch (UnauthorizedAccessException) { if (attempt >= 9) break; }
-                Thread.Sleep(100);
+                catch (IOException) { if (attempt >= 12) break; }
+                catch (UnauthorizedAccessException) { if (attempt >= 12) break; }
+                // File release may lag process exit. Stay within the bounded stop
+                // path and keep the failure sticky if the profile remains locked.
+                Thread.Sleep(Math.Min(250,50*(attempt+1)));
             }
             throw new IOException("浏览器已停止，临时配置目录未完全清理。");
         }

@@ -52,7 +52,7 @@ namespace LightSpace
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Name(key));
         }
 
-        internal PrivateDesktop(string key, bool create, int scale, bool agent = false)
+        internal PrivateDesktop(string key, bool create, int scale, bool agent = false, bool lab = false)
         {
             name = Name(key);
             if (create)
@@ -65,7 +65,7 @@ namespace LightSpace
             try
             {
                 string exe = Application.ExecutablePath;
-                var mode = !create ? "--private-fixture" : agent ? "--private-ui-agent" : "--private-ui";
+                var mode = !create ? "--private-fixture" : lab ? "--private-ui-lab" : agent ? "--private-ui-agent" : "--private-ui";
                 var args = new StringBuilder("\"" + exe + "\" " + mode + " " + key + " " + scale);
                 var settings = new Startup { Size = Marshal.SizeOf(typeof(Startup)), Desktop = @"WinSta0\" + name };
                 Child info;
@@ -87,13 +87,16 @@ namespace LightSpace
                 // Check only the surface we created. A user's foreground handle may
                 // legitimately change while their input stays off the test desktop.
                 DesktopNative.EnsureNonInput(desktop);
+                uint current;
+                if (DesktopNative.GetWindowThreadProcessId(GetForegroundWindow(),out current)!=0 && current==Id)
+                    throw new InvalidOperationException("Test manager became foreground");
                 samples++;
                 uint wait = DesktopNative.WaitForSingleObject(process, 75);
                 if (wait == 0) break;
                 if (wait != 258 || elapsed.ElapsedMilliseconds > 120000) throw new TimeoutException("Private UI timed out");
             }
             DesktopNative.EnsureNonInput(desktop);
-            Console.WriteLine("PASS: private desktop non-input at all " + (samples + 1) + " samples");
+            Console.WriteLine("PASS: private desktop non-input, no foreground manager at all " + (samples + 1) + " samples");
             int status;
             if (!GetExitCodeProcess(process, out status)) throw new Win32Exception();
             return status;
@@ -101,7 +104,7 @@ namespace LightSpace
 
         internal static int Run(string[] args)
         {
-            if (args.Length == 2 && (args[0] == "--ui" || args[0] == "--ui-agent"))
+            if (args.Length == 2 && (args[0] == "--ui" || args[0] == "--ui-agent" || args[0] == "--ui-lab"))
             {
                 int scale = Int32.Parse(args[1]);
                 if (scale != 100 && scale != 125 && scale != 150 && scale != 200) throw new ArgumentException();
@@ -110,7 +113,7 @@ namespace LightSpace
                 string folder = Output(key);
                 Directory.CreateDirectory(folder);
                 int result;
-                using (var host = new PrivateDesktop(key, true, scale, args[0] == "--ui-agent")) result = host.Wait();
+                using (var host = new PrivateDesktop(key, true, scale, args[0] == "--ui-agent", args[0] == "--ui-lab")) result = host.Wait();
                 string log = Path.Combine(folder, "report.txt");
                 if (File.Exists(log)) Console.WriteLine(File.ReadAllText(log, Encoding.UTF8));
                 else result = 1;
@@ -138,11 +141,11 @@ namespace LightSpace
             int dpi = Int32.Parse(args[2]);
             if (dpi != 100 && dpi != 125 && dpi != 150 && dpi != 200) return 1;
             if (args[0] == "--private-fixture") return UITests.Fixture(args[1]);
-            if (args[0] != "--private-ui" && args[0] != "--private-ui-agent") return 1;
+            if (args[0] != "--private-ui" && args[0] != "--private-ui-agent" && args[0] != "--private-ui-lab") return 1;
             using (var log = new StreamWriter(Path.Combine(Output(args[1]), "report.txt"), false, Encoding.UTF8))
             {
                 log.AutoFlush = true;
-                try { return UITests.Run(args[1], dpi, log, args[0] == "--private-ui-agent"); }
+                try { return UITests.Run(args[1], dpi, log, args[0] == "--private-ui-agent", args[0] == "--private-ui-lab"); }
                 catch (Exception ex) { log.WriteLine(ex); return 1; }
             }
         }

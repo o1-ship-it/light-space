@@ -41,8 +41,22 @@ namespace LightSpace
             var go = new Button { Text = "生成预览", Bounds = new Rectangle(355, 64, 120, 30) };
             var skip = new Button { Text = "跳过绘制", Bounds = new Rectangle(355, 106, 120, 30) };
             var alternate = new Button { Text = "窗口更新", Bounds = new Rectangle(480, 106, 120, 30) };
+            var refresh = new Button { Text = "延时刷新", Bounds = new Rectangle(480,64,120,30) };
             var result = new Label { Text = "等待测试", ForeColor = Color.White, Bounds = new Rectangle(45, 165, 380, 55) };
             go.Click += delegate { result.Text = "「" + edit.Text + "」"; BackColor = Color.FromArgb(160, 74, 36); };
+            refresh.Click += delegate
+            {
+                var timer = new Timer { Interval = 1600 };
+                timer.Tick += delegate
+                {
+                    timer.Stop();
+                    timer.Dispose();
+                    BackColor=Color.FromArgb(69,63,132);
+                    result.Text="已自动刷新";
+                    Refresh();
+                };
+                timer.Start();
+            };
             alternate.Click += delegate
             {
                 blank = true;
@@ -60,7 +74,7 @@ namespace LightSpace
                 Text = "轻境空白样本";
                 Refresh();
             };
-            Controls.AddRange(new Control[] { label, edit, masked, go, skip, alternate, result });
+            Controls.AddRange(new Control[] { label, edit, masked, go, skip, alternate, refresh, result });
         }
 
         [STAThread]
@@ -73,9 +87,11 @@ namespace LightSpace
                 int used;
                 Guid key;
                 var name = new StringBuilder(128);
-                const string prefix = "LightSpace_App_";
-                if (args.Length != 0 || h == IntPtr.Zero || !GetUserObjectInformation(h, 2, name, name.Capacity * 2, out used) ||
-                    !name.ToString().StartsWith(prefix, StringComparison.Ordinal) ||
+                string prefix = "LightSpace_App_";
+                if (args.Length != 0 || h == IntPtr.Zero || !GetUserObjectInformation(h, 2, name, name.Capacity * 2, out used)) return 2;
+                if (!name.ToString().StartsWith(prefix,StringComparison.Ordinal)) prefix = "LightSpace_TestUI_";
+                if (!name.ToString().StartsWith(prefix,StringComparison.Ordinal)) prefix = "LightSpace_";
+                if (!name.ToString().StartsWith(prefix, StringComparison.Ordinal) ||
                     !Guid.TryParseExact(name.ToString().Substring(prefix.Length), "N", out key)) return 2;
                 DesktopNative.VerifyDesktop(name.ToString());
                 Application.EnableVisualStyles();

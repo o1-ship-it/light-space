@@ -35,7 +35,10 @@ namespace LightSpace
                 if (!QueryInformationJobObject(Field<SafeFileHandle>(worker, "job"), 3, memory, size, out used))
                     throw new Win32Exception();
                 int count = Marshal.ReadInt32(memory, 4);
-                if (count < 2 || count > 48 || count != Marshal.ReadInt32(memory)) throw new InvalidDataException();
+                // The Lab controller can be alone while its child is still being
+                // created. The parent checks the final set before permitting exit.
+                if (count < 1 || count > 48 || count != Marshal.ReadInt32(memory))
+                    throw new InvalidDataException("Incomplete job member list");
                 return Enumerable.Range(0, count).Select(i => Marshal.ReadIntPtr(memory, 8 + i * IntPtr.Size).ToInt32()).ToArray();
             }
             finally { Marshal.FreeHGlobal(memory); }
@@ -61,19 +64,41 @@ namespace LightSpace
         private static int AbruptExitFixture(string mode)
         {
             if (!Console.IsInputRedirected || !Console.IsOutputRedirected) return 2;
-            bool files = mode == "files", browser = mode == "firefox";
+            bool files = mode == "files", browser = mode == "firefox", lab = mode == "lab", application = mode == "app";
             using (var watchdog = new Timer(delegate { Environment.Exit(10); }, null, 30000, Timeout.Infinite))
-            using (var space = new Workspace(new Options { Kind = browser ? SpaceKind.Browser : files ? SpaceKind.Files : SpaceKind.Note,
-                UseAgent = true, Engine = browser ? "firefox" : null, SampleFiles = files, AllowOutputs = files }))
+            using (var space = new Workspace(new Options { Program = application ? ApplicationChannel.Drawing : null,
+                Kind = application ? SpaceKind.Application : lab ? SpaceKind.Lab : browser ? SpaceKind.Browser : files ? SpaceKind.Files : SpaceKind.Note,
+                UseAgent = true, Engine = lab ? "python" : browser ? "firefox" : null, SampleFiles = files, AllowOutputs = files }))
             {
                 if (files) space.WriteOutput("未导出.txt", "This generated text stays in memory.");
-                else space.Capture();
+                else if (!lab) space.Capture();
                 if (browser && (!space.IsAgent || space.Engine != "firefox" ||
                     !((string)space.Inspect(0)["text"]).Contains("城市书架"))) throw new InvalidOperationException();
-                var channel = browser ? Field<AgentChannel>(Field<RemoteSurface>(space, "live"), "channel") :
+                if (application)
+                {
+                    var button = ((object[])space.Inspect(0)["controls"]).Cast<Map>().Single(m=>Equals(m["name"],"打开详情 B"));
+                    space.Act((string)button["control_id"],"invoke","");
+                    if (!SpinWait.SpinUntil(()=>space.AppWindows().Any(w=>Equals(w["primary_process"],false)),5000))
+                        throw new Exception("No companion window");
+                }
+                var channel = lab ? Field<AgentChannel>(space.Lab, "channel") :
+                    browser || application ? Field<AgentChannel>(Field<RemoteSurface>(space, "live"), "channel") :
                     Field<AgentChannel>(Field<AgentTask>(space, "agent"), "channel");
                 var station = Field<PrivateStation>(channel, "station");
-                var ids = Members(Field<AgentProcess>(channel, "worker")).Concat(new[] { Field<Process>(station, "builder").Id });
+                var worker = Field<AgentProcess>(channel, "worker");
+                if (lab)
+                {
+                    // Only this probe's new temp root. Prove the actual Python
+                    // child is alive with an open file before simulating a crash.
+                    const string script = "import os,time\nf=open('held-%d.tmp'%os.getpid(),'xb')\nf.write(b'fixture')\nf.flush()\ntime.sleep(12)";
+                    var running = System.Threading.Tasks.Task.Run(() =>
+                        space.Lab.Run(new LabProgram(script, ""), false, CancellationToken.None));
+                    string temp = Path.Combine(station.Folder.Home, "Temp");
+                    bool active = SpinWait.SpinUntil(() => Directory.GetDirectories(temp, "job-*").Any(dir =>
+                        Members(worker).Any(pid => File.Exists(Path.Combine(dir, "held-" + pid + ".tmp")))), 3500);
+                    if (!active || running.IsCompleted) throw new InvalidOperationException("No active Lab child with open handle");
+                }
+                var ids = Members(worker).Concat(new[] { Field<Process>(station, "builder").Id });
                 Console.WriteLine(Path.GetFileName(station.Folder.Root) + "|" + String.Join(",", ids));
                 Console.Out.Flush();
                 if (Console.In.ReadLine() == "terminate-this-fixture") Environment.Exit(42); // Skip Dispose on purpose.
@@ -101,7 +126,7 @@ namespace LightSpace
                 var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                     prefix + key.ToString("N"));
                 var members = parts[1].Split(',').Select(Int32.Parse).ToArray();
-                if (members.Length < 3 || !Directory.Exists(path) || members.Any(pid => pid <= 0 || Gone(pid)))
+                if (members.Length < (mode=="app" ? 4 : 3) || !Directory.Exists(path) || members.Any(pid => pid <= 0 || Gone(pid)))
                     throw new InvalidDataException("Fixture not active before abrupt exit");
                 var elapsed = Stopwatch.StartNew();
                 probe.StandardInput.WriteLine("terminate-this-fixture");
@@ -121,7 +146,7 @@ namespace LightSpace
         {
             try
             {
-                foreach (var mode in new[] { "note", "files", "firefox" })
+                foreach (var mode in new[] { "note", "files", "firefox", "lab", "app" })
                     if (args.Length == 1 && args[0] == "--abrupt-" + mode) return AbruptExitFixture(mode);
                 if (args.Length > 0) return 2;
                 Console.WriteLine("Probe: logon-specific noninteractive station");
@@ -141,8 +166,10 @@ namespace LightSpace
                 using (var lease = AgentIdentity.OpenBinding(true))
                     if (AgentIdentity.ReadBinding(lease, false).Sid == AgentIdentity.Operator) throw new InvalidDataException();
                 Console.WriteLine("PASS maintenance blocked while active, exclusive read released after stop");
+                Crash("app");
                 Crash("note");
                 Crash("files");
+                if (LabSpec.Missing("python") == null) Crash("lab");
                 try { if (File.Exists(FirefoxTransport.Installed)) Crash("firefox"); }
                 catch (LiveFailure failure)
                 {

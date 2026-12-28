@@ -1,9 +1,13 @@
-param([switch] $Agent)
+param([switch] $Agent, [string] $InternalId)
 $ErrorActionPreference = 'Stop'
 $src = Split-Path -Parent $PSScriptRoot
 $project = Split-Path -Parent $src
-$dist = Join-Path $project 'dist'
-$zip = Join-Path $dist 'LightSpace-0.4.0-local-x64.zip'
+$dist = Join-Path $project 'bin\LightSpace.local'
+if ($InternalId) {
+    if ($InternalId -cnotmatch '^[0-9a-f]{32}$') {throw 'Invalid candidate ID'}
+    $dist = Join-Path (Join-Path $project 'bin\acceptance\builds') $InternalId
+}
+$zip = Join-Path $dist 'LightSpace-0.9.0-local-x64.zip'
 $stage = Join-Path $project ('bin\LightSpace-Package-' + [Guid]::NewGuid().ToString('N'))
 $unpacked = Join-Path $stage 'LightSpace'
 $evidence = Join-Path $project 'bin\LightSpace.package-guide'
@@ -19,10 +23,10 @@ $created = New-Object 'System.Collections.Generic.List[string]'
 try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
-        if ($archive.Entries.Count -ne 37) { throw 'Unexpected package size' }
+        if ($archive.Entries.Count -ne 67) { throw 'Unexpected package size' }
         foreach ($item in $archive.Entries) {
             $name = $item.FullName
-            if ($name -notmatch '^LightSpace/(?:LightCapture/|Preview/)?[\p{L}0-9_.-]+$' -or $name.Contains('..')) {
+            if ($name -notmatch '^LightSpace/(?:LightCapture/|Preview/|Adapters/)?[\p{L}0-9_.-]+$' -or $name.Contains('..')) {
                 throw 'Invalid entry name'
             }
             $path = [IO.Path]::GetFullPath((Join-Path $stage $name))
@@ -30,14 +34,14 @@ try {
             [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path)) | Out-Null
             $created.Add($path)
             [IO.Compression.ZipFileExtensions]::ExtractToFile($item, $path, $false)
-            $built = Join-Path (Join-Path $dist 'LightSpace-0.4.0') $name.Substring('LightSpace/'.Length)
+            $built = Join-Path (Join-Path $dist 'LightSpace-0.9.0') $name.Substring('LightSpace/'.Length)
             if ((Get-FileHash -LiteralPath $path).Hash -ne (Get-FileHash -LiteralPath $built).Hash) {
                 throw "Extracted content differs from the local build: $name"
             }
         }
     } finally { $archive.Dispose() }
     $manifest = [IO.File]::ReadAllLines((Join-Path $unpacked 'SHA256SUMS.txt'), [Text.Encoding]::UTF8)
-    if ($manifest.Length -ne 36) { throw 'Missing digests' }
+    if ($manifest.Length -ne 66) { throw 'Missing digests' }
     $verified = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($row in $manifest) {
         if ($row -notmatch '^([a-f0-9]{64})  (.+)$') { throw 'Invalid digest row' }
@@ -54,9 +58,9 @@ try {
             if (-not $verified.Contains($target)) { throw "Missing local document target: $path" }
         }
     }
-    Write-Host "PASS: 37 extracted entries, local document links, local binary and per-file hashes ($sha)"
+    Write-Host "PASS: 67 extracted entries, local document links, local binary and per-file hashes ($sha)"
     $binaries = @(Get-ChildItem -LiteralPath $unpacked -Filter '*.exe' -File)
-    if ($binaries.Length -ne 9 -or @($binaries | Where-Object { $_.VersionInfo.FileVersion -ne '0.4.0.0' }).Count) {
+    if ($binaries.Length -ne 9 -or @($binaries | Where-Object { $_.VersionInfo.FileVersion -ne '0.9.0.0' }).Count) {
         throw 'LightSpace package component version mismatch'
     }
     $files = @((Join-Path $PSScriptRoot 'PackageSmoke.cs'), (Join-Path $src 'Core\Client.cs'),
@@ -81,7 +85,7 @@ try {
             catch [IO.IOException] { if ($i -eq 11) { throw }; Start-Sleep -Milliseconds 100 }
         }
     }
-    foreach ($folder in @((Join-Path $unpacked 'Preview'),(Join-Path $unpacked 'LightCapture'),$unpacked,$stage)) {
+    foreach ($folder in @((Join-Path $unpacked 'Preview'),(Join-Path $unpacked 'Adapters'),(Join-Path $unpacked 'LightCapture'),$unpacked,$stage)) {
         if ([IO.Directory]::Exists($folder)) { [IO.Directory]::Delete($folder,$false) }
     }
 }

@@ -99,6 +99,20 @@ namespace LightSpace
             catch { Dispose(); throw; }
         }
 
+        // Only the already-enrolled, verified worker receives this one wait-only
+        // event. The handle is valid in that process and is never inheritable.
+        internal int CopyCancelEvent(SafeWaitHandle source)
+        {
+            if (!enrolled || !Alive) throw new InvalidOperationException("执行器已退出。");
+            IntPtr handle;
+            Require(DuplicateHandle(GetCurrentProcess(), source, process, out handle, 0x100000, false, 0));
+            return handle.ToInt32();
+        }
+        [DllImport("kernel32.dll")] private static extern IntPtr GetCurrentProcess();
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool DuplicateHandle(IntPtr from, SafeWaitHandle source, SafeFileHandle to,
+            out IntPtr target, uint access, bool inherit, uint options);
+
         internal string ExitDescription()
         {
             uint status;

@@ -12,8 +12,10 @@ namespace LightSpace
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static void Main(string[] args)
         {
+            bool waiting = args.Length == 1 && args[0] == "--request";
+            if (args.Length!=0 && !waiting) return;
             Ui.Start();
             try
             {
@@ -21,6 +23,7 @@ namespace LightSpace
                 using (var identity = WindowsIdentity.GetCurrent())
                     if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
                     {
+                        if (waiting) return;
                         MessageBox.Show("轻境只以普通用户权限运行。请关闭管理员启动方式后重试。", "轻境",
                             MessageBoxButtons.OK, MessageBoxIcon.Warning);
                         return;
@@ -30,6 +33,7 @@ namespace LightSpace
                 {
                     if (!first)
                     {
+                        if (waiting) return;
                         MessageBox.Show("这份轻境已在运行。如果窗口隐藏，请双击托盘中的轻境图标。", "轻境", MessageBoxButtons.OK,
                             MessageBoxIcon.Information);
                         return;
@@ -37,11 +41,15 @@ namespace LightSpace
                     using (var owner = new Coordinator())
                     using (var server = new AccessServer(owner))
                     using (var form = new ManagerForm(owner, server))
-                        Application.Run(form);
+                    {
+                        if (waiting) form.WaitForApproval();
+                        else Application.Run(form);
+                    }
                 }
             }
             catch (Exception ex)
             {
+                if (waiting) return;
                 MessageBox.Show("轻境运行未完成。\r\n" + ex.Message, "轻境", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             finally { Ui.Release(); }
@@ -86,11 +94,42 @@ namespace LightSpace
             body.Place(24, 92, W - 48, H - 173);
             string exe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "LightSpace.Mcp.exe");
             body.Text = String.Join("\r\n", new[] {
-                "先试独立账户的浏览器",
+                "从 Codex 对话申请",
+                "告诉 Codex 用 light_space 在后台完成任务。助手可用 prepare=true 申请。",
+                "若轻境未打开，请双击托盘图标，选择目标，再核对连接码和权限并批准。",
+                "",
+                "三种使用方式",
+                "独立账户优先。后台应用默认由 LightSpaceAgent 启动，后台浏览器选择 Firefox。不可用时不会自动换账户。",
+                "同账户后台。手动启动应用时取消勾选独立账户，浏览器选择 Chrome 或 Edge。程序拥有你的文件和网络权限。",
+                "按名称申请同账户启动时，先核对路径，再勾选「本次用我的账户」并批准。应用库只保存记录，不授予权限。",
+                "已有窗口共享。选择「窗口观察」，按编号核对目标。共享会沿用当前账户，程序在前台时不操作控件。停止共享不会关闭原程序。",
+                "",
+                "组合使用后台浏览器与应用",
+                "左侧「浏览器＋应用」依次选择两项。也可以先开一项，再在左侧加开另一项。",
+                "分别核对浏览器和应用的授权。切换显示不会停止后台任务。暂停和停止只影响当前项。",
+                "示例指令见 Guide.html。若允许把网页内容填进应用，请明确说明允许传递哪些内容。",
+                "",
+                "先试独立账户的后台应用",
+                "选「图形工作台」，保留独立账户，勾选「允许画面操作（点击、拖动、滚动）」。启动后先点「兼容检查」。",
+                "点「画面操作」，把 A 拖到右侧，再点「执行一次」。检查坐标和画面是否同时变化。",
+                "通过「操作控件」分别打开详情 A 和 B，在「窗口总览」按编号和进程区分同名窗口。",
+                "在子进程卡片 B 中，用「按键」全选并替换名称。点「菜单」确认名称，再读回实际结果。",
+                "没有可靠截图时可查看「操作控件」的位置示意。指针、按键和菜单分别授权。",
+                "手选程序只适合可信软件。独立账户仍可使用网络和部分文件，当前账户具有你的文件权限。",
+                "兼容选项和可复制的 Codex 联调指令见同目录的 Guide.html 和 Applications.md。",
+                "",
+                "用独立账户运行代码和处理报告",
+                "在工作台打开「实验室」，选择 Python，先不选材料。点「运行」，示例的平均延迟应为 13.0 ms。",
+                "点「整理 Ping」可试算模拟实验数据。「写报告」可生成 PDF、Word、Excel 或 PowerPoint。",
+                "先在「待保存」核对正文，再另存新文件。停止或到期会清空暂存结果。",
+                "程序可以联网并访问部分公共文件。只运行可信代码，助手提交的每份程序都要另行审核。",
+                "仅处理文档时选择「仅处理文档」。完整示例和限制见同目录的 Lab.md。",
+                "",
+                "试用独立账户的浏览器",
                 "在工作台选择「后台浏览器」，保留 Firefox，网址留空。启动后核对顶部的独立账户标记。",
                 "打开「操作控件」，把搜索框替换为「杭州」。再次打开控件列表并调用「查找」，应只剩一本书。",
                 "这会启动真正的浏览器。使用新配置，不带入你平常的登录信息和扩展。联网时只填写你信任的站点。",
-                "Chrome、Edge 和「后台应用」使用当前账户。后者只支持部分经典程序，请先用内置示例。",
+                "Chrome、Edge 使用当前账户。「后台应用」优先用独立账户，请先试图形工作台。",
                 "控件操作可能提交数据。只让助手看一眼时，仅授权一张画面即可。",
                 "",
                 "也可以试用当前账户的便笺",
@@ -117,7 +156,7 @@ namespace LightSpace
                 "参数    mcp",
                 "让助手用 light_space 推送申请。核对执行账户、连接码、权限和时长，确认后批准。",
                 "只接受独立账户时，让助手申请时传 require_agent=true。若任务使用当前账户，轻境会拒绝申请。",
-                "批准后用 get_workspace_status 获取临时任务标识。一次只接入一个助手。",
+                "批准后用 get_workspace_status 获取临时任务标识。每项任务只接入一个助手。",
                 "独立账户任务的 executionIdentity 应为 light_space_agent，当前账户为 current_user。",
                 "后台浏览器和应用的读取、操作、截图分别授权。撤销读取也会撤销依赖它的操作权限。",
                 "每次填写或调用前都应重新读取控件，使用本次读取返回的编号。",

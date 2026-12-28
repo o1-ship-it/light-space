@@ -8,7 +8,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace LightSpace
 {
-    // This program has no window, launch API, command interpreter, elevation
+    // This program has no interactive UI, public launch API, shell, elevation
     // path or free-form file argument. Only its fixed per-task parent can
     // send a request, and only after job enrollment and the boot checks.
     internal static class AgentProgram
@@ -21,7 +21,7 @@ namespace LightSpace
         [DllImport("advapi32.dll")] private static extern bool GetTokenInformation(IntPtr token, int type,
             out int data, int bytes, out int returned);
 
-        private static bool Standard(SecurityIdentifier expected)
+        internal static bool Standard(SecurityIdentifier expected)
         {
             using (var me = WindowsIdentity.GetCurrent())
             {

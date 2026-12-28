@@ -135,6 +135,15 @@ namespace LightSpace
         [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
         [DllImport("user32.dll")] internal static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
 
+        internal static bool DefaultDesktop()
+        {
+            IntPtr handle=GetThreadDesktop(GetCurrentThreadId());
+            var name=new StringBuilder(128);
+            int needed;
+            return handle!=IntPtr.Zero && GetUserObjectInformation(handle,2,name,name.Capacity*2,out needed) &&
+                String.Equals(name.ToString(),"Default",StringComparison.OrdinalIgnoreCase);
+        }
+
         internal static void VerifyDesktop(string expected)
         {
             IntPtr handle = GetThreadDesktop(GetCurrentThreadId());
@@ -166,14 +175,14 @@ namespace LightSpace
                 throw new InvalidDataException("无法确认便笺处于独立的非输入桌面。");
         }
 
-        internal static SafeFileHandle NewJob(bool privateBrowser = false)
+        internal static SafeFileHandle NewJob(bool privateBrowser = false, bool localApplication = false)
         {
             var job = CreateJobObject(IntPtr.Zero, null);
             if (job.IsInvalid) throw new Win32Exception(Marshal.GetLastWin32Error());
             try
             {
                 const uint killOnClose = 0x2000, activeLimit = 8;
-                var limits = new JobLimits { flags = killOnClose | activeLimit, activeProcesses = privateBrowser ? 40u : 2u };
+                var limits = new JobLimits { flags = killOnClose | activeLimit, activeProcesses = privateBrowser ? 40u : localApplication ? 24u : 2u };
                 if (!SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(JobLimits))))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 // Firefox is already on an invisible station with a separate standard user.

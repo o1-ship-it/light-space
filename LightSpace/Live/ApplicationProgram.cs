@@ -21,10 +21,37 @@ namespace LightSpace
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args.Length!=4 || args[0]!="serve") return Run(args);
+            // Keep UI Automation on one non-UI MTA, separate from STA apps.
+            int result=1;
+            var worker=new Thread(()=>result=Run(args));
+            worker.SetApartmentState(ApartmentState.MTA);
+            worker.Start();
+            worker.Join();
+            return result;
+        }
+
+        private static int Run(string[] args)
+        {
             try
             {
                 SetErrorMode(0x8003);
                 DesktopNative.SetProcessDPIAware();
+                if ((args.Length == 3 && (args[0] == "private-sample" || args[0] == "private-drawing" || args[0] == "private-details")) ||
+                    (args.Length == 5 && args[0] == "private-managed"))
+                {
+                    PrivateStation.VerifyCurrent(args[1]);
+                    using (var me = WindowsIdentity.GetCurrent())
+                        if (!AgentProgram.Standard(me.User) || !String.Equals(Environment.UserName, AgentIdentity.Name,
+                            StringComparison.OrdinalIgnoreCase) || !InJob()) return 2;
+                    uint owner;
+                    if (!UInt32.TryParse(args[2],out owner) || owner == 0) return 2;
+                    ManagedFrames.Enable(args[1],owner);
+                    if (args[0] == "private-managed") return ApplicationJob.RunManaged(args[3],args[4]);
+                    if (args[0] != "private-sample") DrawingSample.Show(args[1], args[0] == "private-details");
+                    else Sample();
+                    return 0;
+                }
                 Guid key;
                 bool member;
                 uint limits;
@@ -34,6 +61,8 @@ namespace LightSpace
                 string name = ApplicationChannel.Name(key);
                 DesktopNative.VerifyDesktop(name);
                 if (args.Length == 2 && args[0] == "sample") { Sample(); return 0; }
+                if (args.Length == 2 && (args[0] == "drawing" || args[0] == "details"))
+                { DrawingSample.Show(DesktopNative.LocalDesktopPath(name), args[0] == "details"); return 0; }
                 uint manager, target;
                 if (args.Length != 4 || args[0] != "serve" || !UInt32.TryParse(args[2], out manager) ||
                     !UInt32.TryParse(args[3], out target) || target == 0 || target == manager) return 3;
@@ -45,20 +74,31 @@ namespace LightSpace
                         stream.Connect(4500);
                         uint pid;
                         if (!DesktopNative.GetNamedPipeServerProcessId(stream.SafePipeHandle, out pid) ||
-                            pid != manager || Wire.Read(stream, 64) != "LightSpace.App/1") return 4;
+                            pid != manager || Wire.Read(stream, 64) != "LightSpace.App/2") return 4;
                     }
-                    NativeSurface view;
-                    try { view = new NativeSurface(name, target); }
-                    catch (Exception error) { LiveServer.Fail(stream, error, "window"); return 6; }
-                    using (view) LiveServer.Serve(stream, view);
+                    var packet = Wire.Decode(Wire.Read(stream,256));
+                    AgentProtocol.Keys(packet,"canvas","locked");
+                    using (var job = new ApplicationJob(name,target))
+                    {
+                        NativeSurface view;
+                        try { view = new NativeSurface(name, job, AgentProtocol.Flag(packet["canvas"]), AgentProtocol.Flag(packet["locked"])); }
+                        catch (Exception error) { LiveServer.Fail(stream, error, "window"); return 6; }
+                        using (view) LiveServer.Serve(stream, view);
+                    }
                 }
                 return 0;
             }
             catch { return 1; }
         }
 
-        // A separate ordinary WinForms process. No test bridge, private document
-        // interface or special screenshot code. It exposes normal window controls.
+        // A separate GUI process. The independent version opts into rendering
+        // its own WinForms frames. Interaction uses normal control interfaces.
+        private static bool InJob()
+        {
+            bool member;
+            return IsProcessInJob(GetCurrentProcess(), IntPtr.Zero, out member) && member;
+        }
+
         private static void Sample()
         {
             Application.EnableVisualStyles();

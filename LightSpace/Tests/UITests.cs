@@ -12,7 +12,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace LightSpace
 {
-    internal static class UITests
+    internal static partial class UITests
     {
         private static string key, folder;
         private static int scale;
@@ -93,8 +93,8 @@ namespace LightSpace
         private static async Task Stop()
         {
             Act("立即停止");
-            await Until(() => owner.State().Space == null && !owner.State().Stopping && Field<ActionButton>("快速体验").Enabled, "Stop");
-            Require(!owner.State().CleanupFailed && owner.State().Code == null, "Incomplete cleanup");
+            await Until(() => owner.State().CleanupFailed || owner.State().Space == null && !owner.State().Stopping && Field<ActionButton>("快速体验").Enabled, "Stop");
+            Require(!owner.State().CleanupFailed && owner.State().Code == null, "Incomplete cleanup / "+String.Join(" | ",owner.History().Take(3)));
         }
 
         private static async Task Push()
@@ -432,12 +432,112 @@ namespace LightSpace
                 Act("撤销连接");
                 await Task.Run(() => PermissionTests.RenewWindow(owner));
                 log.WriteLine("PASS: one authorized alias, no window title, fresh ID per grant, stale ID denied");
+                using (var client = new Client())
+                {
+                    await Task.Run(() => client.Tool("request_access",new {mode="window",require_agent=false,
+                        permissions=new[]{"view"},duration_minutes=3,purpose="初次只看合成窗"}));
+                    manager.Sync();
+                    Act("批准授权");
+                    Require(owner.State().Rights==Rights.View && (t.Available & Rights.Read)==0,"view only");
+                    var change = new {mode="window",require_agent=false,workspace_id=t.Id,
+                        permissions=new[]{"view","read","interact"},duration_minutes=3,purpose="读取并填写原窗"};
+                    await Task.Run(() => client.Tool("request_access", change));
+                    manager.Sync();
+                    Require(Field<CheckBox>("读本窗控件").Checked && Field<CheckBox>("填写和调用控件").Checked &&
+                        Field<ActionButton>("批准操作").Enabled && !owner.State().Approved,"missing clear scope decision");
+                    await Snapshot("window-change");
+                    Act("拒绝新增");
+                    Require(owner.State().Rights==Rights.View && (t.Available & Rights.Read)==0,"decline expanded access");
+                    await Task.Run(() => client.Tool("request_access", change));
+                    manager.Sync();
+                    Field<CheckBox>("填写和调用控件").Checked = false;
+                    manager.Sync();
+                    Act("批准读取");
+                    Require(owner.State().Changing && !owner.State().Approved && (t.Available & Rights.Read)==0,
+                        "manager process must not be shared for control");
+                    Act("拒绝新增");
+                    Act("撤销连接");
+                }
                 manager.Navigate(0);
                 Field<CheckBox>("每 2 秒观察").Checked = false;
             }
             await Until(() => owner.State().Space == null && !owner.State().Stopping, "Target exit revocation");
             Require(owner.State().Code == null && !owner.State().CleanupFailed, "Window lease not cleared");
             log.WriteLine("PASS: chooser, same title, covered target, pixel provenance, timed observation, hidden view, MCP and target exit");
+            using (var job = DesktopNative.NewJob(privateBrowser:true))
+            {
+                string root=AppDomain.CurrentDomain.BaseDirectory;
+                var child=DesktopNative.LaunchChild(job,Path.Combine(root,"FixtureControls.exe"),"",
+                    DesktopNative.LocalDesktopPath(PrivateDesktop.Name(key)),root,null);
+                try
+                {
+                    WindowTarget window=null;
+                    await Until(() =>
+                    {
+                        try { window=WindowTarget.List((int)child.pid).SingleOrDefault(w=>w.Title=="轻境测试样本"); }
+                        catch (FrameException e) { if (e.Code!=FrameError.Unavailable) throw; }
+                        return window!=null;
+                    },"control fixture");
+                    await manager.BeginTask(new Options { Kind=SpaceKind.Window,Target=window,Minutes=3 });
+                    await Until(()=>owner.State().Space!=null && !owner.State().Busy,"control fixture started");
+                    manager.Navigate(1);
+                    var t=owner.State().Space;
+                    using (var client = new Client())
+                    {
+                        await Task.Run(() => client.Tool("request_access",new {mode="window",require_agent=false,
+                            permissions=new[]{"view"},duration_minutes=3,purpose="初次只看合成窗"}));
+                        manager.Sync();
+                        Act("批准授权");
+                        Require(owner.State().Rights==Rights.View && (t.Available & Rights.Read)==0,"view only");
+                        var change = new {mode="window",require_agent=false,workspace_id=t.Id,
+                            permissions=new[]{"view","read","interact"},duration_minutes=3,purpose="读取并填写原窗"};
+                        await Task.Run(() => client.Tool("request_access", change));
+                        manager.Sync();
+                        Require(Field<CheckBox>("读本窗控件").Checked && Field<CheckBox>("填写和调用控件").Checked &&
+                            Field<ActionButton>("批准操作").Enabled && !owner.State().Approved,"missing clear scope decision");
+                        Require(Field<Label>("待确认。原权限已暂挂，批准也不会延长原截止时间。").Visible,
+                            "previous approval banner still shown");
+                        await Snapshot("window-approval");
+                        Act("拒绝新增");
+                        Require(owner.State().Rights==Rights.View && (t.Available & Rights.Read)==0,"decline expanded access");
+                        await Task.Run(() => client.Tool("request_access", change));
+                        manager.Sync();
+                        Field<CheckBox>("填写和调用控件").Checked = false;
+                        manager.Sync();
+                        Act("批准读取");
+                        Require(owner.State().Rights==(Rights.View|Rights.Read) && owner.State().Space==t,"read-only change");
+                        await Task.Run(() => client.Tool("request_access", change));
+                        manager.Sync();
+                        Act("批准操作");
+                        Require(owner.State().Rights==(Rights.View|Rights.Read|Rights.Interact) && owner.State().Space==t,"control change");
+                        Act("撤销连接");
+                        log.WriteLine("PASS: window UI reject, narrow to read, then explicitly grant interaction");
+                    }
+                    // Insert an amendment between rendering and handling a revoke click.
+                    // No timer sync until we explicitly request it.
+                    foreach(bool refresh in new[]{false,true})
+                    {
+                        var local=new Connection();
+                        var original=new{mode="window",require_agent=false,duration_minutes=2,
+                            permissions=new[]{"read"},purpose="核对原窗"};
+                        owner.Invoke(local,"request_access",Wire.Decode(Wire.Encode(original)));
+                        manager.Sync();
+                        Act("批准授权");
+                        Require(owner.State().Approved,"grant before revoke");
+                        manager.Sync();
+                        var amend=new{mode="window",require_agent=false,duration_minutes=2,workspace_id=t.Id,
+                            permissions=new[]{"read","interact"},purpose="撤销竞争测试"};
+                        owner.Invoke(local,"request_access",Wire.Decode(Wire.Encode(amend)));
+                        Require(owner.State().Changing,"amend before stale click");
+                        if (refresh) manager.Sync();
+                        Act(refresh ? "撤销全部" : "撤销连接");
+                        Require(local.Released && owner.State().Code==null && !owner.CanDeliver(local),"stale UI missed revoke");
+                    }
+                    log.WriteLine("PASS: revoke from old UI and current UI cancels both grant and pending amendment");
+                }
+                finally { DesktopNative.CloseHandle(child.process); }
+            }
+            await Until(() => owner.State().Space==null && !owner.State().Stopping,"control fixture exited");
         }
 
         private static void ChooseLive(bool browser)
@@ -452,6 +552,13 @@ namespace LightSpace
                     timer.Stop();
                     var list = Children(sheet).OfType<ComboBox>().First(c => c.AccessibleName != "任务时长");
                     Require(list.SelectedIndex == 0, "Unrequested account or program");
+                    if (!browser)
+                    {
+                        var independent=Children(sheet).OfType<CheckBox>().Single(b=>b.Text.Contains("LightSpaceAgent"));
+                        Require(independent.Checked,"Current account should require an explicit choice");
+                        independent.Checked=false;
+                        list.SelectedIndex=4;
+                    }
                     var button = Children(sheet).OfType<ActionButton>().Single(b => b.Text == "启动任务");
                     Require(button.Enabled, "Live backend not configured");
                     button.PerformClick();
@@ -662,7 +769,7 @@ namespace LightSpace
             log.WriteLine("PASS: dialog rendering, compact bounds, no overwrites");
         }
 
-        internal static int Run(string id, int dpi, TextWriter output, bool agent)
+        internal static int Run(string id, int dpi, TextWriter output, bool agent, bool lab)
         {
             key = id;
             scale = dpi;
@@ -680,8 +787,14 @@ namespace LightSpace
                 {
                     try
                     {
-                        if (agent)
+                        if (lab) await Lab();
+                        else if (agent)
                         {
+                            await ExplicitRoutes();
+                            await StartAndExtend();
+                            await ChatFirst();
+                            if (File.Exists(FirefoxTransport.Installed)) await Combined();
+                            await ApplicationBoard();
                             await AgentNote();
                             await Files(true);
                             await Reader(true);

@@ -27,6 +27,16 @@ namespace LightSpace
                     catch (ObjectDisposedException) { return; }
                     catch (IOException) { return; }
                     var op = Wire.Field(request, "op") as string;
+                    if (current == null && op == "application" && desktop != null)
+                    {
+                        ApplicationJob.Serve(stream, request, desktop);
+                        return;
+                    }
+                    if (current == null && op == "lab" && desktop != null)
+                    {
+                        LabService.Serve(stream, request, desktop);
+                        return;
+                    }
                     if (current == null && op == "firefox" && desktop != null)
                     {
                         LiveServer.Firefox(stream, request, desktop);

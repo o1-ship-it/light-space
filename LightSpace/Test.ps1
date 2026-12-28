@@ -4,7 +4,10 @@ param(
     [switch] $AllScales,
     [switch] $Measure,
     [switch] $Agent,
+    [switch] $Lab,
     [switch] $ProbeGraphics,
+    [switch] $FinalReview,
+    [switch] $RealComponents,
     [ValidateSet('Off','Direct','LocalProxy')] [string] $ReadDocumentation = 'Off'
 )
 $ErrorActionPreference = 'Stop'
@@ -50,6 +53,8 @@ $browser = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'Browser') -Fil
 Build-LightSpaceCheck 'BrowserTests' ($browser + (Join-Path $tests 'BrowserTests.cs'))
 Invoke-LightSpaceSuite 'Desktop' { Invoke-LightSpaceCheck (Join-Path $bin 'DesktopTests.exe') }
 if ($Measure) { Invoke-LightSpaceSuite 'Desktop timings' { Invoke-LightSpaceCheck (Join-Path $bin 'DesktopTests.exe') @('--measure') } }
+Invoke-LightSpaceSuite 'Pending expiry, refusal, revoke, closed-pipe metadata' { Invoke-LightSpaceCheck $runner @('--closure') }
+Invoke-LightSpaceSuite 'Existing shared window controls and reauthorization' { Invoke-LightSpaceCheck $runner @('--shared-window') }
 Invoke-LightSpaceSuite 'Browser' { Invoke-LightSpaceCheck (Join-Path $bin 'BrowserTests.exe') }
 Invoke-LightSpaceSuite 'Live Chrome, Edge and application controls' { Invoke-LightSpaceCheck $runner @('--live') }
 if ($ReadDocumentation -eq 'LocalProxy') { Invoke-LightSpaceSuite 'Live browsers via proxy' { Invoke-LightSpaceCheck $runner @('--live-docs-proxy') } }
@@ -66,11 +71,30 @@ Invoke-LightSpaceSuite 'UI 100' { Invoke-LightSpaceCheck $runner @('--ui', '100'
 if ($AllScales) {
     foreach ($scale in @('125','150','200')) { Invoke-LightSpaceSuite "UI $scale" { Invoke-LightSpaceCheck $runner @('--ui', $scale) } }
 }
+if ($Lab) {
+    Invoke-LightSpaceSuite 'Independent programs, approvals and reports' { Invoke-LightSpaceCheck $runner @('--lab') }
+    Invoke-LightSpaceSuite 'Independent lab UI 100' { Invoke-LightSpaceCheck $runner @('--ui-lab','100') }
+    if ($AllScales) {
+        foreach ($scale in @('125','150','200')) { Invoke-LightSpaceSuite "Lab UI $scale" { Invoke-LightSpaceCheck $runner @('--ui-lab',$scale) } }
+    }
+}
+if ($RealComponents) {
+    Invoke-LightSpaceSuite 'Real shared calculator with synthetic approval' { Invoke-LightSpaceCheck $runner @('--real-shared') }
+    if (-not $Agent) {throw 'RealComponents requires -Agent and the pinned editor and calculator fixtures'}
+    Invoke-LightSpaceSuite 'Independent real editor with synthetic approval' { Invoke-LightSpaceCheck $runner @('--portable-editor') }
+}
 if ($Agent) {
     Write-Host 'Opt-in cross-account checks. Requires an existing binding, never provisions an account.'
     Invoke-LightSpaceSuite 'Account binding' { Invoke-LightSpaceCheck (Join-Path $bin 'AccountPreflight.exe') }
     Invoke-LightSpaceSuite 'Identity and NTFS' { Invoke-LightSpaceCheck (Join-Path $bin 'IdentityProbe.exe') }
     Invoke-LightSpaceSuite 'Agent protocol, snapshot policy and quotas' { Invoke-LightSpaceCheck $runner @('--agent-protocol') }
+    Invoke-LightSpaceSuite 'Saved app launch, executable integrity, approval and reauthorization' { Invoke-LightSpaceCheck $runner @('--catalog') }
+    Invoke-LightSpaceSuite 'Shortcut, drag across and desktop overview' { Invoke-LightSpaceCheck $runner @('--input') }
+    Invoke-LightSpaceSuite 'Mixed native and WPF application controls' { Invoke-LightSpaceCheck $runner @('--mixed') }
+    Invoke-LightSpaceSuite 'Native dialog capture and independent graphics' { Invoke-LightSpaceCheck $runner @('--native-frame') }
+    Invoke-LightSpaceSuite 'Background pointer, keyboard, overview and grant boundaries' { Invoke-LightSpaceCheck $runner @('--background') }
+    Invoke-LightSpaceSuite 'Application windows, custom drawing, actions and permissions' { Invoke-LightSpaceCheck $runner @('--apps') }
+    Invoke-LightSpaceSuite 'Offline browser controls, form state and denied actions' { Invoke-LightSpaceCheck $runner @('--browser-forms') }
     Invoke-LightSpaceSuite 'Independent Firefox control and capture' { Invoke-LightSpaceCheck $runner @('--live-agent') }
     if ($ReadDocumentation -eq 'Direct') {
         Invoke-LightSpaceSuite 'Independent account online documentation' { Invoke-LightSpaceCheck $runner @('--agent-docs') }
@@ -88,3 +112,8 @@ if ($Agent) {
 }
 Write-Host ("Completed. Elapsed {0:n1} s. Optional probes are reported separately." -f $clock.Elapsed.TotalSeconds)
 if ($issues.Count -gt 0) { throw ("Failed or inconclusive suites: " + ($issues -join ', ')) }
+Write-Host 'Internal regression only. This does not qualify the product for user acceptance.'
+if ($FinalReview) {
+    python -I -B -X utf8 (Join-Path $project 'acceptance\gate.py') check
+    if ($LASTEXITCODE -ne 0) { throw 'Independent acceptance blocked' }
+}

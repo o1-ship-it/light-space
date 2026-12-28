@@ -22,7 +22,9 @@ progress{display:block;appearance:none;background:#d9e5e5;border:none;width:100%
 progress::-webkit-progress-bar{background:#d9e5e5}progress::-webkit-progress-value{background:#078269}
 nav{display:flex;gap:7px;flex-wrap:wrap;margin:32px 0 18px}button{color:#3a5660;background:transparent;border:none;font-size:15px;padding:8px 15px;border-radius:9px}
 button:hover{background:#dcebe8}button[aria-pressed=true],button.primary{background:#087661;color:white}button.primary:hover{background:#07594c}
-button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d28a20;outline-offset:4px}
+textarea{display:block;width:100%;font:14px/1.6 "Microsoft YaHei UI",sans-serif;color:#234e51;border:1px solid #9fc5be;border-radius:9px;padding:12px;background:#f6fbfa;resize:vertical;margin-bottom:12px}
+#groups{margin:24px 0 0;padding-bottom:12px;border-bottom:1px solid #d4dfe2}#steps{margin:10px 0 16px;gap:4px}#steps button{font-size:14px;padding:6px 11px}#steps button[aria-pressed=true]{background:#d8ede8;color:#07594c;font-weight:bold}button[hidden]{display:none}
+textarea:focus-visible,button:focus-visible,a:focus-visible,input:focus-visible{outline:3px solid #d28a20;outline-offset:4px}
 section{display:grid;grid-template-columns:minmax(295px,.84fr) minmax(0,1.43fr);gap:24px;align-items:center;background:white;border:1px solid #dbe4e8;border-radius:18px;padding:clamp(19px,2.5vw,35px)}
 section[hidden]{display:none}.copy{padding:6px 0}.num{font-size:13px;font-weight:700;color:#077763;letter-spacing:.08em;margin-bottom:8px}
 ol{padding-left:1.5em;color:#385360;margin:16px 0 22px;font-size:15px}li{margin:9px 0;line-height:1.85}li::marker{color:#087661;font-weight:700}
@@ -41,16 +43,199 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <body>
 <header><div class="wrap">
 <div class="brand"><svg width="38" height="38" viewBox="0 0 24 24" fill="#73e1bd" aria-hidden="true"><path opacity=".52" d="M3 8 12 3 21 8 12 13Z"/><path d="M3 10 11 14.4 11 22 3 17.4ZM13 14.4 21 10 21 13.6 13 18ZM13 19.6 21 15.2 21 17.5 13 22Z"/></svg>轻境 <span>LightSpace</span></div>
-<div class="platform">本地验收版 0.4.0　/　Windows x64</div>
+<div class="platform">内部开发构建 · 未验收 · 基线 0.9.0　/　Windows x64</div>
 </div></header>
 <main class="wrap">
 <div class="row" style="padding-top:32px">
-<div><h1>让 Codex 用独立账户查书</h1><p class="lead">用普通权限打开 <b>轻境.exe</b>。前四步体验 Firefox 后台工作。也可跳到便笺、文件或应用单独试用。</p></div>
-<div class="meter"><span id="count" aria-live="polite">已核对 0 / 15</span><progress id="meter" value="0" max="15" aria-label="验收进度"></progress></div>
+<div><h1>在后台操作独立应用</h1><p class="lead">从一段对话开始。你选择程序、核对权限，助手在独立账户下找到窗口、编辑文字并读回结果。</p></div>
+<div class="meter"><span id="count" aria-live="polite">已核对 0 / 39</span><progress id="meter" value="0" max="39" aria-label="验收进度"></progress></div>
 </div>
+<nav id="groups" aria-label="任务类型"></nav>
 <nav id="steps" aria-label="验收步骤"></nav>
+<section data-name="按名称启动">
+<div class="copy"><div class="num">01　/　从对话开始</div><h2>批准后，轻境启动应用</h2>
+<p>保存旧任务，退出旧版轻境并重启 Codex。在新对话发送这段话，点击文字可全选。</p>
+<textarea aria-label="验证按名称启动和追加权限" readonly rows="7" onclick="this.select()">只用 light_space，在独立账户启动“便笺排版实验”（app_name，prepare=true，require_agent=true）。先申请读权限，读出便笺后，在同一任务追加操作权限，获批后填入“你好，轻境！”并生成预览。每次告诉我核对码并等待轻境内批准，自动继续。核对结果后撤销连接。</textarea>
+<p>核对聊天里的码和托盘通知。打开轻境，确认程序、独立账户、用途和时长。第一次只允许读取，点<b>批准并启动</b>。</p>
+<label><input type="checkbox">启动前已核对目标，未开放截图或修改权限。</label></div>
+<figure><a href="Preview/52-launch.png" target="_blank" rel="noopener"><img alt="只有读取权限的独立应用启动申请" src="Preview/52-launch.png"></a><figcaption>常用程序可以在「后台应用 → 应用库」保存名称和路径。保存记录不会授予助手权限。</figcaption></figure>
+</section>
+<section data-name="追加权限">
+<div class="copy"><div class="num">02　/　同一个任务</div><h2>需要编辑时再批准</h2>
+<ol><li>在「待授权」核对<b>新码</b>和新增的操作。批准变更后，助手沿用原任务，授权截止时间不会延后。</li>
+<li>拒绝新增会保留原权限。希望停止一切操作时，请点「立即停止」。</li>
+<li>助手在等待调用中可自动继续。如果客户端结束了对话，再发「继续」。核对预览确实出现「你好，轻境！」。</li></ol>
+<p>要用<b>已打开的软件</b>，请明确告诉助手用 window 申请。选择一扇窗口，按需勾选控件共享，再批准。使用当前账户，按钮可能提交数据。</p>
+<label><input type="checkbox">我已核对结果，并确认助手已断开。</label></div>
+<figure><a href="Preview/53-more.png" target="_blank" rel="noopener"><img alt="核对新权限与原授权剩余时间" src="Preview/53-more.png"></a><figcaption>截图与操作分开。使用已有窗口时，工具不会切换到独立账户，也不会替你结束原程序。</figcaption></figure>
+</section>
+<section data-name="申请连接">
+<div class="copy"><div class="num">03　/　申请连接</div><h2>让 Codex 申请三分钟</h2>
+<p>完整退出旧版轻境并重启 Codex。在新对话发送下面这段话。</p>
+<textarea aria-label="申请工作台的指针、按键和菜单" readonly rows="7" onclick="this.select()">只用 light_space 申请独立账户的后台应用任务，prepare=true，require_agent=true，权限 view、read、interact、pointer、keyboard、menu，one_frame=false，时长 3 分钟。把码和权限告诉我，等批准。核对身份后在图形工作台右击节点 A 并读回反馈，打开详情 A 和 B，用窗口总览选中子进程卡片 B。用后台按键全选名称，输入“杭州书目 · 已核对”，通过卡片菜单确认。读回 B 的结果，核对 A 仍未命名，撤销连接。结果不确定就停下，别动我的桌面和键鼠。</textarea>
+<p>收到码后，120 秒内双击托盘里的轻境。选「图形工作台」，保留独立账户，勾选<b>允许画面操作</b>，再启动。</p>
+<label><input type="checkbox">此时还没授权。我已核对目标和执行账户。</label></div>
+<figure><a href="Preview/50-app-setup.png" target="_blank" rel="noopener"><img alt="独立账户已选，需本人勾选允许画面操作" src="Preview/50-app-setup.png"></a><figcaption>只试内置数据，无需安装第三方应用。点击输入框可全选指令。</figcaption></figure>
+</section>
+<section data-name="窗口总览">
+<div class="copy"><div class="num">04　/　窗口总览</div><h2>区分两张同名卡片</h2>
+<ol><li>在「连接授权」核对码和时长。确认需要多张画面、读取、操作控件、指针、按键和菜单后，点<b>批准授权</b>。</li><li>等待调用会检查审批结果。只有客户端已停下时才需要发送「继续」。后面几页可用来核对结果。要手动试，请先暂停助手。</li><li>手动试用时，在「操作控件」分别打开详情 A、B。在<b>窗口总览</b>中选标为「子进程」的卡片 B。</li></ol>
+<label><input type="checkbox">两扇详情窗口同名，子进程的 B 与主进程的 A 可以分别选中。</label></div>
+<figure><a href="Preview/46-app-overview.png" target="_blank" rel="noopener"><img alt="平铺的详情 B、详情 A 和三个节点的工作台" src="Preview/46-app-overview.png"></a><figcaption>总览来自本次任务各个窗口的依次取图。切换窗口后再取单帧进行指针操作。</figcaption></figure>
+</section>
+<section data-name="控件位置">
+<div class="copy"><div class="num">05　/　控件位置</div><h2>没有截图也能找控件</h2>
+<ol><li>点<b>操作控件</b>。左侧的示意图只展示程序可提供位置的控件。右侧列出名称和状态。</li><li>选择「02」会高亮对应按钮。可用下方内容核对窗口里写的是「子进程 · 卡片 B」。</li><li>先点「取消」。切勿根据示意图推算截图坐标。部分程序只会列出文字和控件。</li></ol>
+<label><input type="checkbox">选择示意框只改变列表选择，应用未收到操作。</label></div>
+<figure><a href="Preview/51-app-layout.png" target="_blank" rel="noopener"><img alt="按控件位置选中确认名称按钮，待用户确认" src="Preview/51-app-layout.png"></a><figcaption>列表操作可以单独授权。即使没有画面，仍能按控件编号操作并读回结果。</figcaption></figure>
+</section>
+<section data-name="后台按键">
+<div class="copy"><div class="num">06　/　后台按键</div><h2>只改 B 的名称</h2>
+<ol><li>选定 B，打开<b>按键</b>，核对目标是「给这张卡片命名」。选择「全选」，执行一次。</li><li>重新打开按键。核对选区，选择「插入或替换选区」，输入<b>杭州书目 · 已核对</b>，执行一次。</li><li>这一步只改变当前编辑框。密码框、系统快捷键和剪贴板不在支持范围内。</li></ol>
+<label><input type="checkbox">编辑框显示新名称，卡片还没确认。</label></div>
+<figure><a href="Preview/47-app-keys.png" target="_blank" rel="noopener"><img alt="明确的文本框、全选状态和待插入内容" src="Preview/47-app-keys.png"></a><figcaption>每次只处理一个已验证目标。位置、选区或原文变化时需重新读取。</figcaption></figure>
+</section>
+<section data-name="菜单命令">
+<div class="copy"><div class="num">07　/　菜单命令</div><h2>核对命令再执行</h2>
+<ol><li>点<b>菜单</b>，查看当前窗口可用的标准菜单命令。</li><li>选「卡片 › 确认名称」，点「执行一次」。列表里显示的 Ctrl+S 只是菜单提示。</li><li>命令发出后，必须重新读取或查看画面才能知道结果。命令可能提交数据或打开新窗口，结果不明时不要再发一次。</li></ol>
+<label><input type="checkbox">只调用了卡片 B 的确认命令。</label></div>
+<figure><a href="Preview/48-app-menu.png" target="_blank" rel="noopener"><img alt="卡片菜单中选中确认名称命令" src="Preview/48-app-menu.png"></a><figcaption>自绘菜单和动态生成的菜单可能无法列出。只在受信任的程序中使用。</figcaption></figure>
+</section>
+<section data-name="核对结果">
+<div class="copy"><div class="num">08　/　核对结果</div><h2>检查 A 与 B，再断开</h2>
+<ol><li>卡片 B 应显示<b>已确认 · 杭州书目 · 已核对</b>。切回主进程的卡片 A，名称应仍为「未命名」。</li><li>核对助手已释放授权。也可以点「撤销连接」收回权限，然后点<b>立即停止</b>结束应用及任务内的子进程。</li><li>若要继续测试浏览器和应用之间的配合，请切到上方「组合任务」。</li></ol>
+<label><input type="checkbox">两张卡片的结果正确，连接已撤销，任务已停止。</label></div>
+<figure><a href="Preview/49-app-verified.png" target="_blank" rel="noopener"><img alt="卡片 B 显示已确认的新名称" src="Preview/49-app-verified.png"></a><figcaption>暂停、撤销连接和停止任务各有用途。已经提交的内容无法自动撤回。</figcaption></figure>
+</section>
+<section data-name="从对话开始">
+<div class="copy"><div class="num">09　/　从对话开始</div><h2>先告诉 Codex 要做什么</h2>
+<p>接入本版 light_space 后重启 Codex，在新对话发送下面的指令。无需先开轻境。</p>
+<textarea aria-label="从对话申请两项任务" readonly rows="6" onclick="this.select()">只用 light_space 在后台查找离线城市书架里的杭州，把唯一的书名填进便笺排版实验，生成预览并读回。分别申请浏览器和应用的读取、操作权限，各 3 分钟，prepare=true，require_agent=true。给我两个码，等批准。核对身份与权限，不取图，用完分别撤销。</textarea>
+<p>在 120 秒内双击托盘里的轻境，分别选择 Firefox（网址留空）和便笺排版实验。核对两边的码、权限和时长，分别批准。回到对话说「已批准，继续」。可切到「查找并填写」核对结果。</p>
+<label><input type="checkbox">我核对过两项申请。选择目标后仍需单独批准。</label></div>
+<figure><a href="Preview/45-chat-request.png" target="_blank" rel="noopener"><img alt="应用和浏览器等待核对，用户可以拒绝或选择应用" src="Preview/45-chat-request.png"></a><figcaption>画面中的申请仅作示例。任务由你选择，左侧可切换到另一项。</figcaption></figure>
+</section>
+<section data-name="组合启动">
+<div class="copy"><div class="num">10　/　浏览器＋应用</div><h2>也可以先手动启动两项</h2><ol>
+<li>用普通权限打开「轻境.exe」，点左侧<b>浏览器＋应用</b>。</li>
+<li>选择 Firefox，网址留空，点「下一步」。选择<b>便笺排版实验</b>，保留独立账户，点「启动两项」。</li>
+<li>左侧可以切到浏览器查看离线「城市书架」。已经单开一项时，也可以在左侧加开另一项。</li></ol>
+<label><input type="checkbox">两边都标有 LightSpaceAgent，切换后内容仍在。</label></div>
+<figure><a href="Preview/43-combined-browser.png" target="_blank" rel="noopener"><img alt="浏览器工作台和仍在后台运行的应用" src="Preview/43-combined-browser.png"></a><figcaption>当前查看浏览器，左侧「切到应用」可查看另一项。</figcaption></figure>
+</section>
+<section data-name="分别授权">
+<div class="copy"><div class="num">11　/　最小权限</div><h2>给两个任务分别授权</h2>
+<p>重启 Codex 后在新对话中发送下方内容。保持「本机体验助手」断开。两边分别核对连接码，再决定是否批准。</p>
+<textarea aria-label="组合任务的 Codex 指令" readonly rows="7" onclick="this.select()">只用 light_space。请分别申请 browser 和 application，各 3 分钟，require_agent=true，权限只要 read 和 interact。把两个连接码、用途和时长发给我，等我批准。分别用 get_workspace_status 的 mode 核对身份和权限。先在离线城市书架查找杭州，确认只剩一本书，撤销浏览器连接。只把查到的书名填入便笺排版实验，点击生成预览，读回后撤销应用连接。不要取图、访问其他内容或操作我的桌面。目标、身份或结果不确定就停下。</textarea>
+<label><input type="checkbox">我已核对两次授权，都没有开放取图。</label></div>
+<figure><a href="Preview/42-combined-approval.png" target="_blank" rel="noopener"><img alt="独立应用的授权范围和核对码样例" src="Preview/42-combined-approval.png"></a><figcaption>图中的码已失效。批准两边后，同一助手能传递已读信息。</figcaption></figure>
+</section>
+<section data-name="查找并填写">
+<div class="copy"><div class="num">12　/　顺序执行</div><h2>查到书名，再填入应用</h2><ol>
+<li>检查城市书架是否只剩《西湖边的手记》，再切到应用，核对预览是否显示同一书名。</li>
+<li>「暂停助手」「停止当前」只影响正在查看的任务。撤销连接后，程序可以继续保留在后台。</li>
+<li>试完先「停止当前」，核对剩余任务后再点「立即停止」。退出轻境也会结束两项任务。提前保存需要的内容。</li></ol>
+<label><input type="checkbox">我核对了两边的结果，停止了一项，另一项仍可用。</label></div>
+<figure><a href="Preview/44-combined-result.png" target="_blank" rel="noopener"><img alt="便笺排版实验生成查到的书名" src="Preview/44-combined-result.png"></a><figcaption>本机预览独立显示，不会把画面自动发给 Codex。</figcaption></figure>
+</section>
+<section data-name="启动应用">
+<div class="copy"><div class="num">13　/　独立账户</div><h2>从图形工作台开始</h2><ol>
+<li>普通权限打开 <b>轻境.exe</b>，选「后台应用」。已配置过独立账户的电脑无需再次创建。</li>
+<li>保留「图形工作台」和「使用独立账户」。勾选<b>允许画面操作（点击、拖动、滚动）</b>，再点「启动任务」。</li>
+<li>这只打开本次任务的功能。助手仍需另行申请，手动试用无需连接 Codex。</li></ol>
+<label><input type="checkbox">已选独立账户并单独开启画面操作。</label></div>
+<figure><a href="Preview/31-app-picker.png" target="_blank" rel="noopener"><img alt="选择独立账户和图形工作台" src="Preview/31-app-picker.png"></a><figcaption>使用随附示例，无需联网或安装模拟器</figcaption></figure>
+</section>
+<section data-name="核对身份">
+<div class="copy"><div class="num">14　/　后台预览</div><h2>确认窗口属于这次任务</h2><ol>
+<li>核对顶端绿色的 <b>独立账户 · LightSpaceAgent</b> 标记。找不到标记时先停止。</li>
+<li>预览中应有 A、B、C 三个节点和两条连线。点击画面可以放大，点「刷新」只取当前任务的一帧。</li>
+<li>要先手动试用，可直接选上方「拖动节点」。也可以先检查程序兼容性。</li></ol>
+<label><input type="checkbox">我在后台看到了三个节点。</label></div>
+<figure><a href="Preview/32-app-board.png" target="_blank" rel="noopener"><img alt="图形工作台、独立账户标记和 A、B、C 节点" src="Preview/32-app-board.png"></a><figcaption>工作台只展示任务窗口，不展示日常桌面</figcaption></figure>
+</section>
+<section data-name="兼容检查">
+<div class="copy"><div class="num">15　/　程序适配</div><h2>检查这个程序能做什么</h2><ol>
+<li>点<b>兼容检查</b>。核对独立账户、1 个窗口、844 × 526 的画面和 3 项可调用控件。进入卡片详情后再查，可核对按键和菜单。</li>
+<li>检查只读取一次，不会按下按钮。换成其他软件时，画面和控件可能只有一项可用。</li>
+<li>需要试装在电脑上的程序时，先停止示例。在「后台应用」选「自行选择本机程序」，阅读<a href="Applications.md">兼容说明</a>后再决定是否运行。</li></ol>
+<label><input type="checkbox">我核对了可用的画面与控件。</label></div>
+<figure><a href="Preview/39-app-check.png" target="_blank" rel="noopener"><img alt="程序兼容检查按窗口、画面和控件分项显示结果" src="Preview/39-app-check.png"></a><figcaption>只读取本次程序，随时可以返回工作台</figcaption></figure>
+</section>
+<section data-name="发给 Codex">
+<div class="copy"><div class="num">16　/　可选联调</div><h2>请 Codex 申请三分钟</h2><ol>
+<li>首次切换版本后，重启 Codex 并开新对话。保持「本机体验助手」断开，复制下方指令发给它。</li>
+<li>在轻境点<b>核对并授权</b>，核对连接码、四项权限及时间，再批准。图中另有按键和菜单权限，只拖动节点时无需勾选这两项。</li></ol>
+<textarea aria-label="可复制的 Codex 测试指令" readonly rows="6" onclick="this.select()">只用 light_space。请申请独立账户的后台应用任务，模式 application，require_agent=true，申请 view、read、interact、pointer，one_frame=false，时长 3 分钟。把连接码、权限和时长发给我，等我批准。获批后核对身份，只在轻境的图形工作台上把节点 A 向右拖一点，重新取图并读出新坐标。最后撤销连接。看不清、身份不符或结果不确定就停下，不要重试，也不要操作我的桌面、鼠标和键盘。</textarea>
+<label><input type="checkbox">我核对了申请，或决定先手动试用。</label></div>
+<figure><a href="Preview/33-app-approval.png" target="_blank" rel="noopener"><img alt="轻境收到三分钟画面操作申请" src="Preview/33-app-approval.png"></a><figcaption>只读时不需要画面操作权限，申请可缩短或拒绝</figcaption></figure>
+</section>
+<section data-name="拖动节点">
+<div class="copy"><div class="num">17　/　手动接管</div><h2>把节点 A 向右移动</h2><ol>
+<li>如果 Codex 已完成拖动，直接到下一步核对结果。手动测试时点<b>画面操作</b>，轻境会暂停已连接的助手。</li>
+<li>在弹窗内从 A 的圆心拖到右侧空白处，先看橙色标线和两组坐标。点「执行一次」才会把动作发给程序。</li>
+<li>如果画面已变化或过期，请取消并重新核对。结果不明确时不要重复操作。</li></ol>
+<label><input type="checkbox">我确认了起点与终点，只执行一次。</label></div>
+<figure><a href="Preview/34-app-point.png" target="_blank" rel="noopener"><img alt="画面中预览节点 A 的拖动路线" src="Preview/34-app-point.png"></a><figcaption>原始图像左上角为原点，缩放时自动换算</figcaption></figure>
+</section>
+<section data-name="核对位置">
+<div class="copy"><div class="num">18　/　读回结果</div><h2>核对颜色、连线和坐标</h2><ol>
+<li>确认 A 移到了目标位置，节点变为橙色，连线同步更新。</li>
+<li>看画布下方的「节点 A」及其坐标。它们以<b>画布</b>为原点，与整张截图坐标不同。</li>
+<li>点「操作控件」查看返回文字。若只是收到消息，业务结果没有变化，应记录为未确认。</li></ol>
+<label><input type="checkbox">画面和程序读回的结果一致。</label></div>
+<figure><a href="Preview/35-app-moved.png" target="_blank" rel="noopener"><img alt="节点 A 移动后颜色和位置变化" src="Preview/35-app-moved.png"></a><figcaption>图来自合成测试窗口，坐标取决于选择的位置</figcaption></figure>
+</section>
+<section data-name="同名窗口">
+<div class="copy"><div class="num">19　/　多进程</div><h2>区分两扇同名窗口</h2><ol>
+<li>留在主窗口。点「操作控件」，先调用「打开详情 A」，重新打开清单，再调用「打开详情 B」。</li>
+<li>点<b>切换窗口</b>。两项标题都叫「轻境 · 详情」，请选择标有「子进程」的那一项。</li>
+<li>编号只用于本次任务。窗口的创建先后可能不同，别只根据排列顺序判断。</li></ol>
+<label><input type="checkbox">我能区分主进程和子进程的同名窗口。</label></div>
+<figure><a href="Preview/36-app-windows.png" target="_blank" rel="noopener"><img alt="同名详情窗口按窗号和进程区分" src="Preview/36-app-windows.png"></a><figcaption>切换观察目标不会把窗口带到前台</figcaption></figure>
+</section>
+<section data-name="修改并停止">
+<div class="copy"><div class="num">20　/　验证与清理</div><h2>只修改卡片 B</h2><ol>
+<li>确认标题里有<b>子进程 · 卡片 B</b>。通过「操作控件」把名称改为「轻境联调」，再次调用「确认名称」。</li>
+<li>切换至主进程的详情，确认 A 没跟着变。关闭详情后原目标失效，重新选窗才能继续。</li>
+<li>点「立即停止」结束任务。验证外部软件前请先读<a href="Applications.md">应用兼容说明</a>。</li></ol>
+<label><input type="checkbox">我核对了两个窗口并结束任务。</label></div>
+<figure><a href="Preview/37-app-detail.png" target="_blank" rel="noopener"><img alt="子进程详情卡片 B" src="Preview/37-app-detail.png"></a><figcaption>暂停助手不会冻结软件，立即停止才会结束任务进程</figcaption></figure>
+</section>
+<section data-name="运行代码">
+<div class="copy"><div class="num">21　/　独立账户实验室</div><h2>用三次延迟验证 Python</h2><ol>
+<li>先确认独立账户已经配置。点<b>实验室 · 代码与报告</b>，保留 Python，不选材料，启动后核对绿色账户标记。</li>
+<li>核对源码和标准输入 <code>10 16 13</code>，点击<b>运行</b>。网络没有隔离，只运行可信代码。</li>
+<li>程序应输出平均延迟 13.0 ms 和最大延迟 16 ms。也可以换成 C、C++、Java 或 C# 的单文件任务。</li></ol>
+<label><input type="checkbox">我核对了账户以及程序结果。</label></div>
+<figure><a href="Preview/27-lab-python.png" target="_blank" rel="noopener"><img alt="独立账户运行 Python 延迟统计" src="Preview/27-lab-python.png"></a><figcaption>用内置数据试验，无需联网</figcaption></figure>
+</section>
+<section data-name="审核程序">
+<div class="copy"><div class="num">22　/　按次批准</div><h2>核对助手提交的完整程序</h2><ol>
+<li>在已接入本版 MCP 的对话中，请 Codex 使用 <code>light_space</code> 申请 lab、read 和 execute 权限，要求独立账户，时长三分钟。</li>
+<li>核对连接码，批准后让它提交“读取整数并乘 7”的 Python 程序，输入 6。此时程序仍未执行。</li>
+<li>点工作台<b>审核程序</b>，看完代码和输入再勾选确认，点<b>批准一次</b>。核对结果 42 后断开助手。也可直接拒绝。</li></ol>
+<label><input type="checkbox">我已确认连接和执行分别授权。</label></div>
+<figure><a href="Preview/28-lab-review.png" target="_blank" rel="noopener"><img alt="助手提交后等待用户审阅的 Python 源码和标准输入" src="Preview/28-lab-review.png"></a><figcaption>截图来自测试连接，示例编号已过期</figcaption></figure>
+</section>
+<section data-name="课程记录">
+<div class="copy"><div class="num">23　/　模拟器文字记录</div><h2>把 Ping 统计转成表格</h2><ol>
+<li>使用不带材料的 Python 实验室。点击<b>整理 Ping</b>，查看示例代码和标准输入。</li>
+<li>点运行，核对 PC、IOS 和 VRP 三行。第二行收到 4 个、发出 5 个，丢包率应为 20%。</li>
+<li>替换成自己从 Packet Tracer 或 eNSP 复制的统计文字即可复用。示例不启动模拟器，也不会实际发包。</li></ol>
+<label><input type="checkbox">我核对了识别出的收发数和丢包率。</label></div>
+<figure><a href="Preview/29-lab-network.png" target="_blank" rel="noopener"><img alt="模拟设备统计记录的解析结果" src="Preview/29-lab-network.png"></a><figcaption>只解析离线记录，缺失的时延显示横线</figcaption></figure>
+</section>
+<section data-name="生成报告">
+<div class="copy"><div class="num">24　/　本机另存</div><h2>生成报告并复核正文</h2><ol>
+<li>点<b>写报告</b>，可用示例，也可清空草稿、填写标题并追加本次输出。</li>
+<li>选择 Word、Excel、PowerPoint 或 PDF，点<b>生成并核对</b>。待保存页展示从生成文件回读的正文。</li>
+<li>点<b>另存报告</b>，用新文件名保存。结束前另存全部需要的内容。详见<a href="Lab.md">实验室说明</a>。</li></ol>
+<label><input type="checkbox">我已核对文件正文，并另存需要的报告。</label></div>
+<figure><a href="Preview/30-lab-output.png" target="_blank" rel="noopener"><img alt="独立账户生成的 Word 实验记录在待保存页回读" src="Preview/30-lab-output.png"></a><figcaption>重新导入时可用“仅处理文档”关闭代码功能</figcaption></figure>
+</section>
 <section data-name="浏览器">
-<div class="copy"><div class="num">01　/　选择执行账户</div><h2>先用独立账户试一次</h2><ol>
+<div class="copy"><div class="num">25　/　选择执行账户</div><h2>先用独立账户试一次</h2><ol>
 <li>打开「后台浏览器」，选择 <b>Firefox · 独立账户</b>。首次配置请先看 <a href="README.md">账户说明</a>。已绑定的电脑无需重复设置。</li>
 <li>保持网址空白，启动离线示例。Firefox 需要安装在 Program Files。</li>
 <li>如果手动改选 Chrome 或 Edge，将使用当前账户。三种浏览器都使用临时配置。</li></ol>
@@ -58,7 +243,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/19-browser-pick.png" target="_blank" rel="noopener"><img alt="后台浏览器的账户和网址设置" src="Preview/19-browser-pick.png"></a><figcaption>首选 Firefox · 不会自动换用当前账户</figcaption></figure>
 </section>
 <section data-name="城市书架">
-<div class="copy"><div class="num">02　/　预览网页</div><h2>确认有三本书</h2><ol>
+<div class="copy"><div class="num">26　/　预览网页</div><h2>确认有三本书</h2><ol>
 <li>核对标题旁的绿色标记与浏览器名称。下方是本次浏览器的网页视口，可以单击放大。</li>
 <li>离线示例不需要账号或网络。不要在测试中输入个人资料。</li>
 <li>下一步可交给 Codex。想自己试，可点「操作控件」，先填写「杭州」，再从新清单调用「查找」。</li></ol>
@@ -66,7 +251,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/20-browser.png" target="_blank" rel="noopener"><img alt="Firefox 渲染的城市书架和三本书" src="Preview/20-browser.png"></a><figcaption>真实浏览器页面 · 使用独立的临时配置</figcaption></figure>
 </section>
 <section data-name="申请权限">
-<div class="copy"><div class="num">03　/　只授权本次操作</div><h2>核对权限和时长</h2><ol>
+<div class="copy"><div class="num">27　/　只授权本次操作</div><h2>核对权限和时长</h2><ol>
 <li>保持本机体验助手断开。在已接入新版 light_space 的 Codex 对话里发送下句。</li>
 <li><b>只用 light_space。要求独立账户，申请两分钟后台浏览器读取、操作控件和一张图。给我核对码，等我批准后在城市书架填写杭州，调用查找，回读书名并取图确认，最后断开助手。</b></li>
 <li>核对连接码，确认只给出所需三项权限和两分钟时限，再批准。</li></ol>
@@ -74,7 +259,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/21-browser-approval.png" target="_blank" rel="noopener"><img alt="独立账户浏览器任务的限时权限申请" src="Preview/21-browser-approval.png"></a><figcaption>图中核对码已失效 · 申请可以缩减或拒绝</figcaption></figure>
 </section>
 <section data-name="查看结果">
-<div class="copy"><div class="num">04　/　复核并停止</div><h2>只剩《西湖边的手记》</h2><ol>
+<div class="copy"><div class="num">28　/　复核并停止</div><h2>只剩《西湖边的手记》</h2><ol>
 <li>回到工作台，核对画面中的「杭州」和「1 本」。点画面放大，在标题栏确认执行账户。勾选「每 2 秒观察」后，大图会跟随工作台更新，取消勾选可定格。「刷新」仅取图。「回起始页」可以重新显示三本书。</li>
 <li>需要接管时，点「暂停助手」。撤销读取后，依赖它的控件操作权限也会消失。</li>
 <li>撤销连接会断开助手，任务仍在本机运行。保存需要的图后点「立即停止」。</li></ol>
@@ -82,7 +267,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/22-browser-updated.png" target="_blank" rel="noopener"><img alt="查找杭州后页面只显示西湖边的手记" src="Preview/22-browser-updated.png"></a><figcaption>表单在浏览器内执行 · 无需系统鼠标和键盘</figcaption></figure>
 </section>
 <section data-name="独立便笺">
-<div class="copy"><div class="num">05　/　选择身份</div><h2>从「后台便笺」卡片开始</h2><ol>
+<div class="copy"><div class="num">29　/　选择身份</div><h2>从「后台便笺」卡片开始</h2><ol>
 <li>选择<b>后台便笺</b>，填写一段示例文字。确认勾选<b>使用独立账户 LightSpaceAgent</b>，点「启动任务」。</li>
 <li>检查标题旁的绿色身份标记。便笺运行在专用后台桌面，预览来自它实际绘制的画布。</li>
 <li>已配置过账户就无需再次设置。未配置时，先看 <a href="README.md">账户说明</a>。「快速体验」使用当前账户。</li></ol>
@@ -90,7 +275,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/14-agent-note.png" target="_blank" rel="noopener"><img alt="轻境独立账户任务与后台便笺的预览" src="Preview/14-agent-note.png"></a><figcaption>独立标准账户下的便笺 · 图中仅含模拟内容</figcaption></figure>
 </section>
 <section data-name="Codex 申请">
-<div class="copy"><div class="num">06　/　核对申请</div><h2>授权两分钟</h2><ol>
+<div class="copy"><div class="num">30　/　核对申请</div><h2>授权两分钟</h2><ol>
 <li>保持本机体验助手断开。在已接入新版 MCP 的 Codex 中粘贴下方指令。</li>
 <li><b>只用 light_space。要求独立账户，申请 2 分钟单张取图和便笺读写。给我连接码，等我批准后取一帧，把正文改成“你好，轻境！”，读回核对并断开。</b></li>
 <li>点击「核对并授权」，核对连接码、用途、仅限一张和授权时长。确认「仅限独立账户」后再批准。</li></ol>
@@ -98,7 +283,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/15-agent-approve.png" target="_blank" rel="noopener"><img alt="限独立账户、一次画面与两分钟读写的申请" src="Preview/15-agent-approve.png"></a><figcaption>测试连接码已作废 · 以本次申请为准，可减少权限或缩短时长</figcaption></figure>
 </section>
 <section data-name="核对结果">
-<div class="copy"><div class="num">07　/　确认结果</div><h2>对照正文与本机预览</h2><ol>
+<div class="copy"><div class="num">31　/　确认结果</div><h2>对照正文与本机预览</h2><ol>
 <li>回到工作台。核对新正文和画面时间。任务结束前可在本机点击「刷新」或「另存文本」。</li>
 <li>助手断开后，便笺仍可在本机编辑。助手若想再读或取图，必须重新申请。</li>
 <li>保存需要的内容后，点击<b>立即停止</b>。轻境会停止本次任务进程，清理专用临时目录，保留标准账户。</li></ol>
@@ -106,7 +291,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/16-agent-updated.png" target="_blank" rel="noopener"><img alt="经轻境 MCP 更新后，便笺画布显示了新的中文内容" src="Preview/16-agent-updated.png"></a><figcaption>真实隔离测试中的更新效果 · 测试语句与上一步示例略有不同</figcaption></figure>
 </section>
 <section data-name="工作台">
-<div class="copy"><div class="num">08　/　当前账户</div><h2>从三分钟体验开始</h2>
+<div class="copy"><div class="num">32　/　当前账户</div><h2>从三分钟体验开始</h2>
 <ol><li>点击工作台右上方的<b>快速体验</b>，使用自带的「本周计划」。</li>
 <li>观察任务剩余时间。打开任务后，助手还没有访问权限。</li>
 <li>日常截图仍可通过左下方的<b>打开轻截图</b>单独使用。此项不需要在验收时启动。</li></ol>
@@ -114,7 +299,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/01-home.png" target="_blank" rel="noopener"><img alt="轻境工作台的六种任务" src="Preview/01-home.png"></a><figcaption>工作台实拍 · 点击图片可查看原图</figcaption></figure>
 </section>
 <section data-name="后台便笺">
-<div class="copy"><div class="num">09　/　预览</div><h2>核对后台画面</h2><ol>
+<div class="copy"><div class="num">33　/　预览</div><h2>核对后台画面</h2><ol>
 <li>点击预览，在<b>适合窗口</b>和<b>实际大小</b>间切换。保存使用已显示的这一帧。</li>
 <li>返回工作台，点击<b>编辑便笺</b>，修改一行示例内容，确认预览同步更新。</li>
 <li>需要保留内容时，用<b>保存图片</b>或<b>另存文本</b>创建新文件。</li></ol>
@@ -122,7 +307,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/02-note.png" target="_blank" rel="noopener"><img alt="非输入桌面上的便笺与画面时间" src="Preview/02-note.png"></a><figcaption>独立 Win32 桌面上的便笺 · 本地预览</figcaption></figure>
 </section>
 <section data-name="授权与撤销">
-<div class="copy"><div class="num">10　/　权限边界</div><h2>只给助手一张图</h2><ol>
+<div class="copy"><div class="num">34　/　权限边界</div><h2>只给助手一张图</h2><ol>
 <li>进入<b>连接授权</b>，点下方的<b>发起申请</b>。在你自己的界面核对两处连接码。</li>
 <li>只勾选<b>获取画面</b>和<b>仅限一张</b>，点击<b>批准授权</b>。连续尝试两次取图，只有第一张能交付。</li>
 <li>再授权读取，试一次<b>暂停助手</b>、<b>恢复助手</b>和<b>撤销连接</b>。最后停止便笺任务。</li></ol>
@@ -130,7 +315,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/03-authorize.png" target="_blank" rel="noopener"><img alt="一次性截图权限及本机核对码示例" src="Preview/03-authorize.png"></a><figcaption>图中的测试连接码已作废 · 请核对自己界面里的码</figcaption></figure>
 </section>
 <section data-name="文件整理">
-<div class="copy"><div class="num">11　/　受限文件任务</div><h2>审阅后再另存</h2><ol>
+<div class="copy"><div class="num">35　/　受限文件任务</div><h2>审阅后再另存</h2><ol>
 <li>新建文件整理任务。保留两个内置示例，允许在临时结果区新建文本。</li>
 <li>在连接页再次申请，勾选读取文件和新建结果。批准后试读文件并点<b>试建结果</b>。</li>
 <li>回到工作台，选中带「结果」标记的文件。审阅后点<b>另存结果</b>，再停止任务。</li></ol>
@@ -138,7 +323,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/17-agent-files.png" target="_blank" rel="noopener"><img alt="独立账户下两份内置输入和一份待审阅的模拟结果" src="Preview/17-agent-files.png"></a><figcaption>独立标准账户中的受限文件任务 · 仅使用虚构样本</figcaption></figure>
 </section>
 <section data-name="资料阅读">
-<div class="copy"><div class="num">12　/　静态资料</div><h2>先离线翻两篇文章</h2><ol>
+<div class="copy"><div class="num">36　/　静态资料</div><h2>先离线翻两篇文章</h2><ol>
 <li>新建资料阅读任务，地址留空。用右下角箭头换到第二篇，确认正文变化。</li>
 <li>独立账户使用轻境原生排版。当前账户使用单独的 Edge 配置。两者默认直连。只在信任现有本机代理时为本次任务勾选使用。</li>
 <li>可分别授权正文、画面和翻阅。联网时仅填写可公开、无需登录的 HTTPS 文章地址。</li></ol>
@@ -146,7 +331,7 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/18-agent-reader.png" target="_blank" rel="noopener"><img alt="独立标准账户的原生静态阅读器与翻页功能" src="Preview/18-agent-reader.png"></a><figcaption>独立账户的静态正文预览 · 无需打开日常浏览器</figcaption></figure>
 </section>
 <section data-name="窗口观察">
-<div class="copy"><div class="num">13　/　当前账户</div><h2>只观察选中的窗口</h2><ol>
+<div class="copy"><div class="num">37　/　当前账户</div><h2>只观察选中的窗口</h2><ol>
 <li>自行准备一扇无敏感内容的测试窗口。选择<b>窗口观察</b>，根据标题、进程、位置和编号选中它。</li>
 <li>让另一扇窗口挡住目标，点<b>刷新</b>。核对预览中的标记。若无法确认画面，请更换测试应用。</li>
 <li>试用每 2 秒观察，随后<b>立即停止</b>。确认原应用仍在，查看操作记录。</li></ol>
@@ -154,15 +339,15 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <figure><a href="Preview/08-window.png" target="_blank" rel="noopener"><img alt="窗口 A 被同名窗口 B 遮挡时的取图结果" src="Preview/08-window.png"></a><figcaption>自建同名窗口 A 与 B 完全重叠 · PrintWindow 返回 A</figcaption></figure>
 </section>
 <section data-name="后台应用">
-<div class="copy"><div class="num">14　/　当前账户兼容模式</div><h2>操作独立的程序窗口</h2><ol>
-<li>打开「后台应用」，选择「便笺排版实验」。应用在当前账户的独立桌面运行，仍保留当前用户的文件权限。</li>
+<div class="copy"><div class="num">38　/　当前账户兼容模式</div><h2>操作独立的程序窗口</h2><ol>
+<li>打开「后台应用」，选择「便笺排版实验」。图示为手动取消「使用独立账户」后的兼容模式。若由助手按名称申请同账户运行，还需勾选「本次用我的账户」。它保留你的文件权限。建议优先保留独立账户。</li>
 <li>点「操作控件」，选中便笺内容，填写「来自轻境后台桌面的问候」，点「替换文字」。</li>
 <li>再次打开清单，选择「生成预览」并执行。不要在测试中打开私人文档或启动不可信程序。</li></ol>
 <label><input type="checkbox">已分别完成填写和调用。</label></div>
 <figure><a href="Preview/24-controls.png" target="_blank" rel="noopener"><img alt="经典程序的控件列表和纯文本输入框" src="Preview/24-controls.png"></a><figcaption>每次只执行一项 · 操作前重新读取控件</figcaption></figure>
 </section>
 <section data-name="窗口结果">
-<div class="copy"><div class="num">15　/　核实窗口画面</div><h2>检查排版预览</h2><ol>
+<div class="copy"><div class="num">39　/　核实窗口画面</div><h2>检查排版预览</h2><ol>
 <li>核对程序实际显示的文字。点击「每 2 秒观察」可临时刷新本机预览。</li>
 <li>停止此任务后也可试「字符映射表」。字体查看器示例只开放查看。</li>
 <li>有些经典程序不提供可用控件或画面。无法确认时会报错，不会切回桌面操作。</li></ol>
@@ -172,21 +357,37 @@ footer{display:flex;flex-wrap:wrap;gap:19px 28px;padding:25px 0 40px;color:#576f
 <div class="tools"><button id="reset" type="button">清空本页勾选</button><div class="group"><button id="back" type="button">上一步</button><button id="next" type="button" class="primary">下一步　→</button></div></div>
 <aside><div><h3>什么时候需要停止任务？</h3><p>暂停会拒绝助手的新操作。撤销连接会收回本次授权。要结束执行器并释放句柄，请立即停止任务。停止和到期会清空未另存的结果，已经交付的内容无法追回。</p></div>
 <div><h3>怎样接收 Codex 申请？</h3><p>先启动任务，保持本机体验助手断开。请 Codex 用 light_space 推送申请。在「核对并授权」检查权限和时长。助手授权到期后，本机任务可继续到自身时限。其他终端、插件和旧轻截图仍保留原权限。</p></div></aside>
-<footer><a href="README.md">使用说明</a><a href="MCP.md">MCP 接入</a><span>仅在此页勾选进度，刷新后重置。示例图来自隔离测试。</span></footer>
+<footer><a href="Applications.md">应用兼容说明</a><a href="README.md">使用说明</a><a href="MCP.md">MCP 接入</a><span>仅在此页勾选进度，刷新后重置。示例图来自隔离测试。</span></footer>
 </main>
 <script>
 const sections=Array.from(document.querySelectorAll("section"));
 const checks=Array.from(document.querySelectorAll("input"));
 const byId=id=>document.getElementById(id);
 let current=0;
+const groups=[['对话授权',0],['后台操作',2],['组合任务',8],['后台应用',12],['实验室',20],['浏览器',24],['独立便笺',28],['基础功能',31],['兼容模式',37]];
+const nav=groups.map(([name,start])=>{
+ const b=document.createElement('button');b.type='button';b.textContent=name;
+ b.addEventListener('click',()=>display(start));byId('groups').appendChild(b);return b;
+});
 const buttons=sections.map((s,i)=>{
  const b=document.createElement('button');
  b.type="button";b.textContent=s.dataset.name;
  b.addEventListener("click",()=>display(i));byId("steps").appendChild(b);return b;
 });
+function fitPrompt(){
+ const prompt=sections[current].querySelector("textarea");
+ if(!prompt)return;
+ prompt.style.height='auto';
+ prompt.style.height=(prompt.scrollHeight+4)+'px';
+}
+window.addEventListener('resize',fitPrompt);
 function display(n){
  current=(n+sections.length)%sections.length;
- sections.forEach((s,i)=>{s.hidden=i!==current;buttons[i].setAttribute("aria-pressed",String(i===current));});
+ const active=groups.reduce((best,group,i)=>current>=group[1]?i:best,0);
+ nav.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===active)));
+ const end=active+1===groups.length?sections.length:groups[active+1][1];
+ sections.forEach((s,i)=>{buttons[i].hidden=i<groups[active][1]||i>=end;s.hidden=i!==current;buttons[i].setAttribute("aria-pressed",String(i===current));});
+ fitPrompt();
  byId("next").textContent=current===sections.length-1?"回到第一步":"下一步　→";
  byId("back").disabled=current===0;
  byId("back").style.opacity=current===0?".36":"1";

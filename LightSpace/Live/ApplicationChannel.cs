@@ -20,7 +20,7 @@ namespace LightSpace
     // handlers or pre-existing window adoption. Manager and MCP never join its desktop.
     internal sealed class ApplicationChannel : IDisposable
     {
-        internal const string Demo = "sample", CharacterMap = "characters", FontSample = "font";
+        internal const string Demo = "sample", Drawing = "drawing", CharacterMap = "characters", FontSample = "font";
         internal const string Worker = "LightSpace.Application.exe";
         private readonly object gate = new object();
         private readonly NamedPipeServerStream pipe;
@@ -33,22 +33,30 @@ namespace LightSpace
             switch (target)
             {
                 case Demo: return "便笺排版实验";
+                case Drawing: return "图形工作台";
                 case CharacterMap: return "Windows 字符映射表";
                 case FontSample: return "Windows 字体查看器";
                 default: return Path.GetFileName(target);
             }
         }
 
-        private static bool Running(string path)
+        internal static bool Running(string path)
         {
             bool running = false;
             foreach (var proc in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(path)))
-                using (proc) { if (!proc.HasExited) running = true; }
+                using (proc) { running = true; }
             return running;
         }
 
         internal static string CheckProgram(string path)
         {
+            ApplicationImage image;
+            return CheckProgram(path, out image);
+        }
+
+        internal static string CheckProgram(string path, out ApplicationImage image, bool fingerprint=false)
+        {
+            image = null;
             if (String.IsNullOrWhiteSpace(path) || path.Length > 240 || path.Length < 7 ||
                 path[1] != ':' || path[2] != '\\' || path.IndexOf(':', 2) >= 0 ||
                 path.IndexOfAny(new[] { '"', '\0', '/', '\n', '\r' }) >= 0 ||
@@ -70,16 +78,13 @@ namespace LightSpace
             using (new AuthorizedFolder(Path.GetDirectoryName(path)))
             using (var input = new BinaryReader(File.OpenRead(path)))
             {
-                if (input.BaseStream.Length < 256 || input.ReadUInt16() != 0x5a4d) throw new LiveFailure("unsupported");
-                input.BaseStream.Position = 0x3c;
-                int start = input.ReadInt32();
-                if (start < 64 || start > input.BaseStream.Length - 128) throw new LiveFailure("unsupported");
-                input.BaseStream.Position = start;
-                if (input.ReadUInt32() != 0x4550) throw new LiveFailure("unsupported");
-                input.BaseStream.Position = start + 22;
-                if ((input.ReadUInt16() & 0x2000) != 0) throw new LiveFailure("unsupported");
-                input.BaseStream.Position = start + 24 + 68;
-                if (input.ReadUInt16() != 2) throw new LiveFailure("unsupported"); // Windows GUI subsystem
+                image = ApplicationImage.Read(path,input);
+                if (image.Refusal != null) throw new LiveFailure(image.Refusal);
+                if (fingerprint)
+                {
+                    input.BaseStream.Position=0;
+                    image.Fingerprint=ApplicationJob.Digest(input.BaseStream);
+                }
             }
             return path;
         }
@@ -91,17 +96,19 @@ namespace LightSpace
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern IntPtr CreateDesktop(string name, IntPtr device, IntPtr mode, uint flags, uint access, ref Attributes sa);
 
-        private static IntPtr NewDesktop(string name, string sid)
+        private static IntPtr NewDesktop(string name, string sid, bool messages)
         {
             // A new object only. No edit to the interactive station or any existing desktop.
-            var descriptor = new RawSecurityDescriptor("D:P(A;;0x200C7;;;" + sid + ")");
+            // Opt-in toolkit message hooks on this fresh task desktop only.
+            uint rights=0x200C7u | (messages ? 8u : 0u);
+            var descriptor = new RawSecurityDescriptor("D:P(A;;0x"+rights.ToString("X")+";;;" + sid + ")");
             byte[] raw = new byte[descriptor.BinaryLength];
             descriptor.GetBinaryForm(raw, 0);
             var pinned = GCHandle.Alloc(raw, GCHandleType.Pinned);
             try
             {
                 var security = new Attributes { Size = Marshal.SizeOf(typeof(Attributes)), Descriptor = pinned.AddrOfPinnedObject() };
-                var handle = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, 0x200C7, ref security);
+                var handle = CreateDesktop(name, IntPtr.Zero, IntPtr.Zero, 0, rights, ref security);
                 if (handle == IntPtr.Zero) throw new Win32Exception();
                 return handle;
             }
@@ -124,7 +131,7 @@ namespace LightSpace
             return result.Append('\0').ToString();
         }
 
-        internal ApplicationChannel(string target, CancellationToken cancel)
+        internal ApplicationChannel(string target, bool canvas, CancellationToken cancel, bool messages=false)
         {
             string root = AppDomain.CurrentDomain.BaseDirectory;
             string worker = Path.Combine(root, Worker);
@@ -132,9 +139,11 @@ namespace LightSpace
             Guid key = Guid.NewGuid();
             switch (target)
             {
+                case Drawing: executable = worker; args = "drawing " + key.ToString("N"); break;
                 case Demo: executable = worker; args = "sample " + key.ToString("N"); break;
                 case CharacterMap: executable = Path.Combine(Environment.SystemDirectory, "charmap.exe"); break;
                 case FontSample:
+                    if (canvas) throw new LiveFailure("scope");
                     executable = Path.Combine(Environment.SystemDirectory, "fontview.exe");
                     string font = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), @"Fonts\arial.ttf");
                     if (!File.Exists(font)) throw new LiveFailure("unsupported");
@@ -158,19 +167,20 @@ namespace LightSpace
             try
             {
                 var name = Name(key);
-                desk = NewDesktop(name, sid);
+                desk = NewDesktop(name, sid, messages);
                 DesktopNative.EnsureNonInput(desk);
                 string path = DesktopNative.LocalDesktopPath(name);
                 if (!path.StartsWith(@"WinSta0\", StringComparison.OrdinalIgnoreCase)) throw new LiveFailure("unsupported");
                 pipe = LocalPipe.Listen(Pipe(key), "D:P(A;;GA;;;" + sid + ")");
                 var connecting = Task.Factory.FromAsync(pipe.BeginWaitForConnection, pipe.EndWaitForConnection, null);
-                job = DesktopNative.NewJob();
+                job = DesktopNative.NewJob(false,true);
                 string block = EnvironmentBlock();
                 // Hold both chosen images against replacement while starting. Both
-                // processes are enrolled atomically at creation. No third process.
+                // processes join the same UI-restricted job atomically at creation.
                 using (File.OpenRead(worker))
                 using (File.OpenRead(executable))
                 {
+                    if (executable == target) CheckProgram(executable);
                     var program = DesktopNative.LaunchChild(job, executable, args, path, Path.GetDirectoryName(executable), block);
                     app = program.process;
                     var capture = DesktopNative.LaunchChild(job, worker,
@@ -186,8 +196,15 @@ namespace LightSpace
                     uint actual;
                     if (!DesktopNative.GetNamedPipeClientProcessId(pipe.SafePipeHandle, out actual) || actual != capture.pid)
                         throw new LiveFailure("window");
-                    Wire.Write(pipe, "LightSpace.App/1", 64);
+                    Wire.Write(pipe, "LightSpace.App/2", 64);
+                    Wire.Write(pipe, Wire.Encode(new { canvas, locked = target == FontSample }), 256);
                 }
+            }
+            catch (Win32Exception ex)
+            {
+                Dispose();
+                if (ex.NativeErrorCode == 740) throw new LiveFailure("elevation");
+                throw;
             }
             catch { Dispose(); throw; }
         }
@@ -199,7 +216,7 @@ namespace LightSpace
                 if (Volatile.Read(ref disposed) != 0 || Volatile.Read(ref interrupted) != 0) return false;
                 try { DesktopNative.EnsureNonInput(desk); }
                 catch { return false; }
-                return DesktopNative.WaitForSingleObject(app, 0) == 258 && DesktopNative.WaitForSingleObject(helper, 0) == 258;
+                return DesktopNative.WaitForSingleObject(helper, 0) == 258 && LiveCommon.HasMembers(job,1);
             }
         }
 
@@ -211,7 +228,7 @@ namespace LightSpace
             if (pipe != null) pipe.Dispose();
         }
 
-        internal Map Exchange(Map query, CancellationToken cancel)
+        internal Map Exchange(Map query, CancellationToken cancel,Func<bool> confirm)
         {
             lock (gate)
             {
@@ -220,10 +237,10 @@ namespace LightSpace
                 try
                 {
                     using (cancel.Register(Interrupt))
-                    using (var timer = new Timer(delegate { Interrupt(); }, null, query == null ? 12000 : 6500, Timeout.Infinite))
+                    using (var timer = new Timer(delegate { Interrupt(); }, null, query == null ? 18000 : Equals(query["op"],"inspect") || Equals(query["op"],"overview") || Equals(query["op"],"key_targets") || confirm!=null ? 14000 : 6500, Timeout.Infinite))
                     {
                         if (query != null) Wire.Write(pipe, Wire.Encode(query), 65536);
-                        return Wire.Decode(Wire.Read(pipe, Wire.MaxReply));
+                        return LiveServer.Reply(pipe,confirm);
                     }
                 }
                 catch
