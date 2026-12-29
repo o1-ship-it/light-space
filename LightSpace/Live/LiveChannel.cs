@@ -17,12 +17,19 @@ namespace LightSpace
             try
             {
                 bool proxy = request.ContainsKey("loopbackPort");
-                if (proxy) AgentProtocol.Keys(request, "op", "pages", "loopbackPort", "ipv6");
+                bool cross = request.ContainsKey("publicHttps");
+                if (cross)
+                {
+                    AgentProtocol.Check(AgentProtocol.Flag(request["publicHttps"]));
+                    if (proxy) AgentProtocol.Keys(request,"op","pages","publicHttps","loopbackPort","ipv6");
+                    else AgentProtocol.Keys(request,"op","pages","publicHttps");
+                }
+                else if (proxy) AgentProtocol.Keys(request, "op", "pages", "loopbackPort", "ipv6");
                 else AgentProtocol.Keys(request, "op", "pages");
                 var pages = Array.ConvertAll(AgentProtocol.Items(request["pages"], 8), item => AgentProtocol.Text(item, 2048));
                 var endpoint = proxy ? new IPEndPoint(AgentProtocol.Flag(request["ipv6"]) ?
                     IPAddress.IPv6Loopback : IPAddress.Loopback, AgentProtocol.Number(request["loopbackPort"], 1, 65535)) : null;
-                web = new WebSurface("firefox", desktop, pages, endpoint);
+                web = new WebSurface("firefox", desktop, pages, endpoint, CancellationToken.None, false, cross);
             }
             catch (Exception error) { Fail(pipe, error, "launch"); return; }
             using (web) Serve(pipe, web);
@@ -212,9 +219,15 @@ namespace LightSpace
         private int disposed;
         public bool Valid { get { return Volatile.Read(ref disposed) == 0 && alive(); } }
 
-        internal RemoteSurface(string[] pages, IPEndPoint proxy, CancellationToken cancel)
+        internal void InterruptBrowser()
+        {
+            if (web) ((AgentChannel)channel).Interrupt();
+        }
+
+        internal RemoteSurface(string[] pages, IPEndPoint proxy, CancellationToken cancel, bool publicHttps=false)
         {
             var start = new Map { { "op", "firefox" }, { "pages", pages } };
+            if (publicHttps) start["publicHttps"]=true;
             if (proxy != null)
             {
                 start["loopbackPort"] = proxy.Port;

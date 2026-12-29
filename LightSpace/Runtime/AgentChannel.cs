@@ -138,7 +138,7 @@ namespace LightSpace
             }
         }
 
-        private void Interrupt()
+        internal void Interrupt()
         {
             if (Interlocked.Exchange(ref interrupted, 1) != 0) return;
             if (worker != null) worker.Interrupt();

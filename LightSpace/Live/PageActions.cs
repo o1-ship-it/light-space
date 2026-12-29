@@ -9,7 +9,11 @@ namespace LightSpace
             function permit(url) {
                 try {
                     const v=new URL(url,document.baseURI);
-                    return v.protocol==='https:'&&!v.username&&!v.password&&!v.port&&allowed.includes(v.hostname);
+                    if(v.protocol!=='https:'||v.username||v.password||v.port)return false;
+                    if(allowed!==null)return allowed.includes(v.hostname);
+                    // A UI filter only. SiteRoute checks each tunnel and its DNS answers.
+                    return v.href.length<=2048 && /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(v.hostname)
+                        && !/\.(local|localhost|internal|lan|home\.arpa|onion)$/i.test(v.hostname);
                 } catch { return false; }
             }
             const clip=(s,n)=>String(s||'').replace(/\s+/g,' ').trim().slice(0,n).replace(/[\uD800-\uDBFF]$/,'');

@@ -34,7 +34,13 @@ namespace LightSpace
                 case "launch": return "所选浏览器未能启动，请检查安装位置、版本与任务状态。";
                 case "port": return "未能核对本次 Firefox 的本机连接，已拒绝访问。";
                 case "browser": return "浏览器连接中断或不支持所需接口。请结束后重新启动。";
+                case "redirect_scope": return "页面跳转到了未授权站点，已拦截。未读取跳转内容。";
+                case "verification_unavailable": return "独立 Firefox 遇到网站真人验证，暂不支持在此模式接管。已停止读取和操作，请勿重复提交。";
+                case "verification_scope": return "百度跳转到安全验证页，本次未授权验证站点。请在新任务中由本人确认范围。";
+                case "verification_required": return "请本人在轻境任务画面点「本人验证」，完成后点「恢复助手」。助手不能读取或操作验证页。";
+                case "verification_left": return "已离开验证页，请核对页面并恢复助手。";
                 case "navigation": return "页面无法打开。请确认已列入本次 HTTPS 站点，网络及代理可用。";
+                case "proxy_required": return "站点解析为代理虚拟地址，无法直连。若信任本机代理，请重新选择浏览器并勾选「本次使用本机 HTTP 代理」。";
                 case "timeout": return "应用响应超时，结果未确认。请核对任务状态后再试。";
                 case "unsupported": return "暂不支持这个程序或控件，未使用系统输入。";
                 case "window": return "未找到任务内可用窗口。程序可能已退出、转交其他实例或不支持后台运行。";

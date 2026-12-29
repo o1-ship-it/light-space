@@ -35,6 +35,9 @@ namespace LightSpace
         internal string[] Pages = new string[0];
         internal bool UseLocalProxy;
         internal bool ShareLocalProxy;
+        // Set only by the local approval dialog, never by the MCP caller.
+        internal bool LocalVerification, PublicHttps;
+        internal string BrowserProxyPort;
         internal System.Net.IPEndPoint ApprovedRoute;
         internal string NoteTitle = "本周计划";
         internal string NoteBody = "周一   整理资料，列出待确认的问题\r\n周三   与同伴核对进展，补齐关键数据\r\n周五   完成初稿，留出时间复核";
@@ -111,6 +114,20 @@ namespace LightSpace
         private readonly WindowTarget windowTarget;
         private SharedWindowControls shared;
         private readonly ILiveSurface live;
+        internal void EndPublicNetwork()
+        {
+            if (!PublicHttps) return;
+            if (firefox) ((RemoteSurface)live).InterruptBrowser();
+            else LocalBrowser.CloseNetwork();
+        }
+        internal readonly bool PublicHttps;
+        internal string NetworkScope
+        {
+            get { return Kind!=SpaceKind.Browser ? null : PublicHttps ? "public_https" :
+                LocalBrowser!=null && LocalBrowser.LocalVerification ? "site_and_verification" :
+                sites!=null && sites.Length==1 && sites[0]=="离线实验页" ? "offline" : "sites"; }
+        }
+        internal WebSurface LocalBrowser { get { return live as WebSurface; } }
         private readonly string[] sites;
         private volatile int liveIndex, livePosition;
         private readonly bool firefox;
@@ -169,8 +186,15 @@ namespace LightSpace
         internal Workspace(Options options, CancellationToken startup = default(CancellationToken))
         {
             Kind = options.Kind;
+            PublicHttps=options.PublicHttps;
+            if (PublicHttps && (Kind!=SpaceKind.Browser || options.Pages==null || options.Pages.Length!=1 ||
+                (options.UseAgent ? options.Engine!="firefox" : options.Engine!="edge" && options.Engine!="chrome")))
+                throw new LiveFailure("scope");
             // AgentTask rejects all personal-window targets before creating a worker.
             if (options.AllowWindowControls && Kind != SpaceKind.Window)
+                throw new LiveFailure("scope");
+            if (options.BrowserProxyPort!=null && (Kind!=SpaceKind.Browser || options.UseAgent && options.Engine!="firefox" ||
+                !options.ShareLocalProxy || options.Pages==null || options.Pages.Length==0))
                 throw new LiveFailure("scope");
             if ((options.AllowCanvas || options.ManagedDrawing || options.FrameworkMessages || options.ProgramDigest!=null) && Kind != SpaceKind.Application) throw new LiveFailure("scope");
             Available = Rights.Stop;
@@ -203,15 +227,19 @@ namespace LightSpace
                         if (firefox != options.UseAgent || !firefox && Engine != "chrome" && Engine != "edge" ||
                             options.Program != null || options.Pages.Length > 8) throw new LiveFailure("scope");
                         var addresses = (string[])options.Pages.Clone();
+                        if (options.LocalVerification && (firefox || !VerificationScope.Supports(addresses)))
+                            throw new LiveFailure("scope");
                         sites = addresses.Length == 0 ? new[] { "离线实验页" } :
                             Array.ConvertAll(addresses, address => BrowserTask.Validate(address).IdnHost);
-                        var endpoint = options.ShareLocalProxy ? BrowserTask.SelectRoute(addresses, BrowserTask.LocalRoute()) : null;
-                        Scope = String.Join("、", sites.Distinct());
+                        var endpoint = options.ShareLocalProxy ? BrowserTask.SelectRoute(options.LocalVerification ? VerificationScope.Endpoints(addresses) : addresses,
+                            options.BrowserProxyPort==null ? BrowserTask.LocalRoute() :
+                            BrowserTask.TaskRoute(options.BrowserProxyPort,Environment.GetEnvironmentVariable("NO_PROXY"))) : null;
+                        Scope = (PublicHttps ? "跨站 HTTPS · " : "") + String.Join("、", sites.Distinct());
                         Available |= Rights.Interact | Rights.Navigate;
                         Description = (firefox ? "独立账户 · Firefox" : Engine == "chrome" ? "当前账户 · Chrome" : "当前账户 · Edge") +
                             (addresses.Length == 0 ? " · 离线实验页" : endpoint == null ? " · 已选站点" : " · 本机代理");
-                        live = firefox ? (ILiveSurface)new RemoteSurface(addresses, endpoint, startup)
-                            : new WebSurface(Engine, null, addresses, endpoint, startup);
+                        live = firefox ? (ILiveSurface)new RemoteSurface(addresses, endpoint, startup, PublicHttps)
+                            : new WebSurface(Engine, null, addresses, endpoint, startup, options.LocalVerification, PublicHttps);
                     }
                     else
                     {

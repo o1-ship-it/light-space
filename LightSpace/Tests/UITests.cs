@@ -715,6 +715,36 @@ namespace LightSpace
         {
             manager.ClientSize = Ui.Size(1036, 688);
             await Snapshot("01-home");
+            foreach(bool agent in new[]{false,true})
+            foreach(bool cross in new[]{false,true})
+            using(var client=new Client())
+            {
+                manager.ClientSize=scale==100 ? Ui.Size(1036,688) : Ui.Size(788,466);
+                var request=new Map {{"mode","browser"},{"execution_mode","current_user"},{"browser_engine","edge"},
+                    {"start_url","https://www.baidu.com/"},{"prepare",true},{"require_agent",false},
+                    {"purpose","在百度搜索轻境并截取一张结果图"},{"duration_minutes",5},{"one_frame",true},
+                    {"permissions",new object[]{"view","read","interact"}}};
+                if (agent)
+                {
+                    request["execution_mode"]="independent";
+                    request["require_agent"]=true;
+                    request.Remove("browser_engine");
+                }
+                if (cross) request["network_scope"]="public_https";
+                var pending=await Task.Run(()=>client.Tool("request_access",request));
+                manager.Sync();
+                var launch=Children(manager).OfType<ActionButton>().Single(x=>x.Visible &&
+                    x.Text.StartsWith(agent?"批准 Firefox":"批准 Edge"));
+                if (agent) Require(Children(manager).OfType<Label>().Any(x=>x.Visible && x.Text.Contains("LightSpaceAgent"))
+                    && !launch.Text.Contains("验证站点"),"Wrong Firefox identity or challenge scope");
+                Require(launch.Enabled && (cross ? launch.Text.Contains("跨站 HTTPS") : agent || launch.Text.Contains("含验证站点")) &&
+                    Equals(pending["network_scope"],cross?"public_https":null) && owner.State().Space==null,
+                    "Hidden network scope");
+                await Snapshot(agent ? (cross?"firefox-public":"firefox-site") : cross?"browser-public":"browser-verification");
+                Act("拒绝");
+                Require(owner.State().Code==null && owner.State().Space==null,"Decline created task");
+            }
+            manager.ClientSize=Ui.Size(1036,688);
             foreach (bool web in new[] { true,false })
             using (var picker = new LiveDialog(web))
             {

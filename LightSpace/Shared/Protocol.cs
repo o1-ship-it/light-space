@@ -105,7 +105,7 @@ namespace LightSpace
         }
 
         private static readonly Operation[] All = {
-            new Operation("request_access", "用户要求使用轻境完成具体任务时，自动推送 purpose、mode、permissions 和 duration_minutes，按需指定 one_frame。使用后台任务时优先传 execution_mode=independent、require_agent=true。仅本人明确要求同账户兼容时传 current_user、require_agent=false。已有窗口传 shared_window、require_agent=false。不得自动切换。只申请必要权限。用户要求在后台使用浏览器或软件时可传 prepare=true 唤起托盘并先申请，用 app_name 申请应用库名称（如“图形工作台”）或 start_url 提议 Firefox 地址，需用户批准。操作已打开的窗口用 window、require_agent=false 和 read、interact，由用户选择绑定。追加权限用原 workspace_id、相同模式和身份，重新提交所需完整权限并说明理由，不再传 prepare 或启动参数。展示核对码、权限和时长，等待本人在轻境批准。空对象仅供旧版手动勾选。", false),
+            new Operation("request_access", "用户要求使用轻境完成具体任务时，自动推送 purpose、mode、permissions 和 duration_minutes，按需指定 one_frame。使用后台任务时优先传 execution_mode=independent、require_agent=true。仅本人明确要求同账户兼容时传 current_user、require_agent=false。已有窗口传 shared_window、require_agent=false。不得自动切换。只申请必要权限。用户要求在后台使用浏览器或软件时可传 prepare=true 唤起托盘并先申请，用 app_name 申请应用库名称（如“图形工作台”）或 start_url 提议网页地址（同账户同时指定 browser_engine=edge 或 chrome），需用户批准。操作已打开的窗口用 window、require_agent=false 和 read、interact，由用户选择绑定。追加权限用原 workspace_id、相同模式和身份，重新提交所需完整权限并说明理由，不再传 prepare 或启动参数。展示核对码、权限和时长，等待本人在轻境批准。空对象仅供旧版手动勾选。", false),
             new Operation("get_workspace_status", "传 mode 与 wait_seconds=25 等待本人同意。核对 executionMode 与 executionIdentity，任一不符立即停止。仍 pending 可再次等待，不要求用户再发消息。拒绝、过期、撤销可由 reason=declined/expired/revoked 或变更结果 change=declined/expired 表示，断开或未获准时停止索取。缺少原因不可推断用户选择。浏览器与应用并行时分别核对。授权后核对执行身份 executionIdentity、权限、临时任务 ID 和剩余秒数。light_space_agent 表示独立标准账户，current_user 表示当前账户。", true),
             new Operation("list_workspaces", "仅列出本连接已获准使用的工作空间。", true),
             new Operation("list_authorized_resources", "查看当前任务的授权能力和资源范围，不返回宿主路径。", true, "workspace_id"),
@@ -168,7 +168,9 @@ namespace LightSpace
                 {
                     properties["workspace_id"] = new { type="string", pattern="^[a-f0-9]{32}$", description="仅追加权限。已有任务 ID，原任务不重启。permissions 传批准后所需的完整集合，不能擅自延长有效期。" };
                     properties["app_name"] = new { type="string", minLength=1, maxLength=40, description="仅 application + prepare=true。独立账户传 require_agent=true，同账户必须明确 execution_mode=current_user 和 require_agent=false。用户保存的名称或 图形工作台、字符映射表、便笺排版实验。禁止路径和命令行。命中后本人一次批准即启动。" };
-                    properties["start_url"] = new { type="string", maxLength=512, description="仅 browser + prepare=true + require_agent=true。建议一个公开 HTTPS 起始地址，不含查询、凭据或片段。本人核对并批准后才会访问。" };
+                    properties["network_scope"] = new { type="string", @enum=new[]{"public_https"}, description="需要搜索、加载外站资源或跟随外链时，与 start_url 一起申请跨站 HTTPS。独立账户传 independent 和 require_agent=true，使用 Firefox，不传 browser_engine。同账户须指定 Edge 或 Chrome。省略时限所选站点及批准按钮明确列出的验证站点。无权指定代理。仅限新任务。" };
+                    properties["browser_engine"] = new { type="string", @enum=new[]{"edge","chrome"}, description="仅同账户浏览器初次申请，与 start_url 一起传。不能指定代理，须由本人核对并批准。" };
+                    properties["start_url"] = new { type="string", maxLength=512, description="仅限 browser + prepare=true。独立 Firefox 传 require_agent=true，同账户传 current_user、require_agent=false 和 browser_engine。建议一个公开 HTTPS 起始地址，不含查询、凭据或片段。本人核对并批准后才会访问。" };
                     properties["prepare"] = new { type="boolean", description="用户要求后台工作时可用 true 提前申请。管理器未运行时只启动托盘。不会自动打开目标或授予权限。" };
                     properties["purpose"] = new { type = "string", minLength = 1, maxLength = 48, description = "简短任务说明，不含文件内容、凭据或路径" };
                     properties["mode"] = new { type = "string", @enum = Modes, description = "申请的任务类型。先申请再由用户选目标时同时传 prepare=true" };
@@ -245,7 +247,7 @@ namespace LightSpace
             return !value.Contains("..");
         }
 
-        private static bool ValidSite(string value)
+        internal static bool ValidSite(string value)
         {
             Uri uri;
             if (String.IsNullOrEmpty(value) || value.Length>512 || !value.StartsWith("https://",StringComparison.Ordinal) ||
@@ -285,15 +287,21 @@ namespace LightSpace
                 if (prepare || !agent || !Guid.TryParseExact(args["workspace_id"] as string,"N",out id) ||
                     id==Guid.Empty || id.ToString("N")!=(string)args["workspace_id"]) return false;
             }
+            bool engine=args.ContainsKey("browser_engine");
+            bool network=args.ContainsKey("network_scope");
+            if (network && (!site || !Equals(args["network_scope"],"public_https") ||
+                !engine && route!="independent")) return false;
+            if (engine && (!site || route!="current_user" ||
+                !(Equals(args["browser_engine"],"edge") || Equals(args["browser_engine"],"chrome")))) return false;
             if (app || site)
             {
                 if (extra || !Equals(Wire.Field(args,"prepare"),true)) return false;
                 // Old named requests stay independent-only. Never infer compatibility from a missing flag.
-                if (!Equals(Wire.Field(args,"require_agent"),true) && !(app && route=="current_user")) return false;
+                if (!Equals(Wire.Field(args,"require_agent"),true) && !((app || engine) && route=="current_user")) return false;
                 if (app && (mode!="application" || !ValidAlias(args["app_name"] as string))) return false;
                 if (site && (mode!="browser" || !ValidSite(args["start_url"] as string))) return false;
             }
-            if (args.Count != 4 + (explicitMode ? 1 : 0) + (extra||app||site ? 1 : 0) + (prepare ? 1 : 0) + (frames ? 1 : 0) + (agent ? 1 : 0) ||
+            if (args.Count != 4 + (network ? 1 : 0) + (engine ? 1 : 0) + (explicitMode ? 1 : 0) + (extra||app||site ? 1 : 0) + (prepare ? 1 : 0) + (frames ? 1 : 0) + (agent ? 1 : 0) ||
                 frames && !(args["one_frame"] is bool) || agent && !(args["require_agent"] is bool)) return false;
             string purpose = Wire.Field(args, "purpose") as string;
             object minutes = Wire.Field(args, "duration_minutes");

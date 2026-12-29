@@ -191,6 +191,8 @@ namespace LightSpace
                     AgentProtocolTests.Run();
                     return 0;
                 }
+                if (args.Length==1 && args[0]=="--agent-public") return PermissionTests.PublicBrowser(true);
+                if (args.Length==1 && args[0]=="--browser-public") return PermissionTests.PublicBrowser();
                 if (args.Length==1 && args[0]=="--closure") return PermissionTests.StatusAfterRelease();
                 bool smoke = args.Length == 1 && args[0] == "--agent-note";
                 bool agent = smoke || (args.Length == 1 && args[0] == "--agent");

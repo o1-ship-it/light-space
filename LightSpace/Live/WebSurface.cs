@@ -31,11 +31,18 @@ namespace LightSpace
 
         internal WebSurface(string engine, string desktop, string[] pages, IPEndPoint upstream,
             CancellationToken startup = default(CancellationToken))
+            : this(engine, desktop, pages, upstream, startup, false) { }
+
+        internal WebSurface(string engine, string desktop, string[] pages, IPEndPoint upstream,
+            CancellationToken startup, bool verification, bool publicHttps = false)
         {
             startup.ThrowIfCancellationRequested();
             if (engine == "firefox" ? desktop == null : desktop != null || engine != "chrome" && engine != "edge")
                 throw new LiveFailure("scope");
-            route = new SiteRoute(pages, upstream);
+            if (verification && desktop != null) throw new LiveFailure("scope");
+            // A cross-site task can reach the known challenge from any start host.
+            LocalVerification = desktop==null && (verification || publicHttps);
+            route = new SiteRoute(pages, upstream, verification, publicHttps);
             hosts = route.Sites.Select(u => u.IdnHost).Distinct().ToArray();
             demo = "data:text/html;charset=utf-8," + Uri.EscapeDataString(Demo);
             try
@@ -61,7 +68,7 @@ namespace LightSpace
                     route.Bind((a,b) => FirefoxTransport.VerifySocket(a, b, chromium.Owns));
                 }
                 startup.ThrowIfCancellationRequested();
-                Open(0);
+                using (startup.Register(route.Dispose)) Open(0);
                 startup.ThrowIfCancellationRequested();
             }
             catch { Dispose(); throw; }
@@ -100,10 +107,22 @@ namespace LightSpace
 
         private Map FirefoxTab()
         {
-            var items = (object[])firefox.Command("browsingContext.getTree", new { maxDepth = 0 })["contexts"];
+            var items = (object[])firefox.Command("browsingContext.getTree", new { maxDepth = route.PublicHttps ? 12 : 0 })["contexts"];
             foreach (Map item in items)
-                if (context == null || Equals(item["context"], context)) return item;
+                if (context == null || Equals(item["context"], context))
+                {
+                    if (route.PublicHttps && FirefoxChallenge(item))
+                        throw new LiveFailure("verification_unavailable");
+                    return item;
+                }
             throw new LiveFailure("browser");
+        }
+
+        private static bool FirefoxChallenge(Map frame)
+        {
+            if (VerificationScope.IsChallenge(Wire.Field(frame,"url") as string)) return true;
+            var children=Wire.Field(frame,"children") as object[];
+            return children!=null && children.Cast<Map>().Any(FirefoxChallenge);
         }
 
         private Map ChromeFrame()
@@ -111,12 +130,35 @@ namespace LightSpace
             return (Map)((Map)chromium.Call("Page.getFrameTree", new { })["frameTree"])["frame"];
         }
 
+        private static bool ContainsVerification(Map tree)
+        {
+            var children=Wire.Field(tree,"childFrames") as object[];
+            if (children==null) return false;
+            foreach (Map child in children)
+            {
+                var frame=(Map)child["frame"];
+                if (VerificationScope.IsChallenge(Wire.Field(frame,"url") as string) ||
+                    ContainsVerification(child)) return true;
+            }
+            return false;
+        }
+
         private string CheckLocation()
         {
             if (!Valid || loaded == null) throw new LiveFailure("navigation");
-            var data = firefox == null ? ChromeFrame() : FirefoxTab();
+            Map data;
+            if (LocalVerification)
+            {
+                var tree=(Map)chromium.Call("Page.getFrameTree", new { })["frameTree"];
+                if (ContainsVerification(tree)) throw new LiveFailure("scope");
+                data=(Map)tree["frame"];
+            }
+            else data = firefox == null ? ChromeFrame() : FirefoxTab();
             string url = data["url"] as string;
-            if (Wire.Field(data, "unreachableUrl") != null) throw new LiveFailure("navigation");
+            var failed = Wire.Field(data, "unreachableUrl") as string;
+            if (failed != null) throw new LiveFailure(FailedNavigation(failed));
+            if (VerificationScope.IsChallenge(url))
+                throw new LiveFailure(LocalVerification ? "verification_required" : "verification_scope");
             if (hosts.Length == 0 && url == demo) return "离线实验页";
             if (!route.Permitted(url)) throw new LiveFailure("scope");
             return new Uri(url).IdnHost;
@@ -128,6 +170,18 @@ namespace LightSpace
             var url = hosts.Length == 0 ? demo : route.Sites[index].AbsoluteUri;
             ids.Clear();
             loaded = null;
+            string host=hosts.Length==0 ? null : route.Sites[index].IdnHost;
+            if (host!=null) route.BeginVisit(host);
+            try { NavigateTo(url); }
+            catch (LiveFailure)
+            {
+                if (host!=null && route.NeedsProxy(host)) throw new LiveFailure("proxy_required");
+                throw;
+            }
+        }
+
+        private void NavigateTo(string url)
+        {
             if (firefox != null)
                 firefox.Command("browsingContext.navigate", new { context, url, wait = "interactive" }, 14500);
             else
@@ -187,11 +241,14 @@ namespace LightSpace
             return AgentProtocol.Text(Wire.Field(result, "value"), 256000);
         }
 
+        internal void CloseNetwork() { route.Dispose(); }
+        private string LinkScope { get { return route.PublicHttps ? "null" : Wire.Encode(hosts); } }
+
         public Map Inspect(int offset)
         {
             var host = CheckLocation();
             ids.Clear();
-            var result = Wire.Decode(Script(Scan, Wire.Encode(hosts), offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            var result = Wire.Decode(Script(Scan, LinkScope, offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
             if (result == null || result.ContainsKey("error")) throw new LiveFailure("result");
             result["site"] = host;
             foreach (Map item in AgentProtocol.Items(result["controls"], LiveCommon.MaxControls))
@@ -218,7 +275,7 @@ namespace LightSpace
             CheckLocation();
             ids.Clear();
             if (confirm == null) throw new LiveFailure("expired");
-            string state = CallScript(confirm, Apply, target.Key, action, text, Wire.Encode(hosts));
+            string state = CallScript(confirm, Apply, target.Key, action, text, LinkScope);
             if (state != "ok") throw new LiveFailure(state == "scope" ? "scope" : state == "stale" ? "stale" : "result");
         }
 

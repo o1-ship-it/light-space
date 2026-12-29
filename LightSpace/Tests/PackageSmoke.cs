@@ -98,7 +98,7 @@ namespace LightSpace
                         "Incorrect offset or gesture schema");
                     var access = tools.Cast<Map>().Single(tool => Equals(tool["name"], "request_access"));
                     var fields = (Map)((Map)access["inputSchema"])["properties"];
-                    Check(fields.Count == 11 && fields.ContainsKey("execution_mode") && fields.ContainsKey("workspace_id") && fields.ContainsKey("start_url") && fields.ContainsKey("app_name") && fields.ContainsKey("prepare") && fields.ContainsKey("require_agent"), "Packaged account constraint missing");
+                    Check(fields.Count == 13 && fields.ContainsKey("network_scope") && fields.ContainsKey("browser_engine") && fields.ContainsKey("execution_mode") && fields.ContainsKey("workspace_id") && fields.ContainsKey("start_url") && fields.ContainsKey("app_name") && fields.ContainsKey("prepare") && fields.ContainsKey("require_agent"), "Packaged account constraint missing");
                     var ask = client.Raw("request_access", new { });
                     Check(Equals(Wire.Field(ask, "isError"), true) &&
                         ((string)((Map)((object[])ask["content"])[0])["text"]).StartsWith("no_task "), "Expected idle manager to reject task access");

@@ -151,6 +151,7 @@ namespace LightSpace
 
         internal static int StatusAfterRelease()
         {
+            BrowserRoutes();
             ModePolicy();
             NotificationAfterOpen();
             RevokeAtChangeDeadline();
@@ -187,6 +188,282 @@ namespace LightSpace
                 }
             }
             Console.WriteLine("PASS: real MCP pending decline, timer expiry, revoke, no data or replay");
+            return 0;
+        }
+
+        private static void BrowserRoutes()
+        {
+            Check(BrowserOffer.SuggestedPort("8888","http://127.0.0.1:7890",null,p=>p==7890)=="7890" &&
+                BrowserOffer.SuggestedPort("8888",null,null,p=>p==8888)=="8888" &&
+                BrowserOffer.SuggestedPort("8888",null,"*",p=>true)==null &&
+                BrowserOffer.SuggestedPort("8888",null,null,p=>false)==null &&
+                BrowserOffer.SuggestedPort("8888","http://example.org:80",null,p=>true)==null,"Proxy discovery boundary");
+            var args=new Map {{"mode","browser"},{"execution_mode","current_user"},{"prepare",true},
+                {"require_agent",false},{"permissions",new object[]{"read"}},{"duration_minutes",2},
+                {"purpose","核对测试站点"},{"browser_engine","edge"},{"start_url","https://example.org/"}};
+            Check(Operation.Valid("request_access",args),"Browser request denied");
+            var proposal=new Proposal(args);
+            var offer=BrowserOffer.From(proposal);
+            Check(offer!=null && offer.Name=="Edge" && offer.Site=="https://example.org/","Wrong offer");
+            var launch=offer.Launch(proposal);
+            Check(proposal.MatchesBrowser(launch) && !launch.UseAgent && launch.Minutes==2,"Wrong launch");
+            var across=new Map(args) {{"network_scope","public_https"}};
+            var proposalAcross=new Proposal(across);
+            var approved=BrowserOffer.From(proposalAcross).Launch(proposalAcross);
+            Check(Operation.Valid("request_access",across) && approved.PublicHttps &&
+                !proposal.Matches(proposalAcross) && !proposal.MatchesBrowser(approved) &&
+                !proposalAcross.MatchesBrowser(launch) && proposalAcross.MatchesBrowser(approved),"Network scope binding");
+            foreach(string key in new[]{"browser_engine","execution_mode","start_url","prepare","require_agent"})
+            {
+                var missing=new Map(across);
+                missing.Remove(key);
+                Check(!Operation.Valid("request_access",missing),"Scope without "+key);
+            }
+            var isolated=new Map(across);
+            isolated.Remove("browser_engine");
+            isolated["execution_mode"]="independent";
+            isolated["require_agent"]=true;
+            var agentRequest=new Proposal(isolated);
+            var agentOffer=BrowserOffer.From(agentRequest);
+            var agentStart=agentOffer.Launch(agentRequest);
+            Check(Operation.Valid("request_access",isolated) && agentOffer.Name=="Firefox" &&
+                agentStart.UseAgent && agentStart.Engine=="firefox" && agentStart.PublicHttps &&
+                agentRequest.MatchesBrowser(agentStart) && !agentRequest.MatchesBrowser(approved) &&
+                !proposalAcross.MatchesBrowser(agentStart),"Independent cross-site offer mismatch");
+            isolated["browser_engine"]="edge";
+            Check(!Operation.Valid("request_access",isolated),"Independent Edge substitution");
+            isolated.Remove("browser_engine");
+            isolated["browser_proxy_port"]="7890";
+            Check(!Operation.Valid("request_access",isolated),"Remote independent proxy injection");
+            isolated.Remove("browser_proxy_port");
+            isolated.Remove("execution_mode");
+            Check(!Operation.Valid("request_access",isolated),"Implicit network expansion");
+            across["network_scope"]="*";
+            Check(!Operation.Valid("request_access",across),"Arbitrary network scope");
+            using(var strict=new SiteRoute(launch.Pages,null))
+            using(var cross=new SiteRoute(launch.Pages,null,false,true))
+            {
+                string h;
+                Check(cross.Permitted("https://www.iana.org/") && !strict.Permitted("https://www.iana.org/") &&
+                    cross.AllowedTarget("CONNECT www.iana.org:443 HTTP/1.1",out h) &&
+                    !strict.AllowedTarget("CONNECT www.iana.org:443 HTTP/1.1",out h),"HTTPS scope");
+                foreach(var bad in new[]{"localhost","host.local","a.lan","a.home.arpa","intranet","10.0.0.1","127.1",
+                    "169.254.169.254","[::1]","u@example.org","example.org:444","a..com","evil.com.","a.internal","user/a.org"})
+                    Check(!cross.AllowedTarget("CONNECT "+bad+":443 HTTP/1.1",out h),"Bad CONNECT authority");
+                Check(!cross.Permitted("http://example.org/") && !cross.Permitted("https://localhost/") &&
+                    !cross.Permitted("https://u@example.org/") && !cross.Permitted("https://example.org:444/"),"Bad public URL");
+                bool refused=false;
+                try { cross.CheckAddresses("www.iana.org",new[]{System.Net.IPAddress.Loopback}); }
+                catch (LiveFailure) { refused=true; }
+                Check(refused,"DNS must still be checked");
+                cross.Dispose();
+                Check(!cross.AllowedTarget("CONNECT www.iana.org:443 HTTP/1.1",out h),"Stale grant");
+            }
+            launch.Pages=new[]{"https://example.net/"};
+            Check(!proposal.MatchesBrowser(launch),"Substituted site");
+            args["browser_engine"]="chrome";
+            Check(!proposal.Matches(new Proposal(args)) && Operation.Valid("request_access",args),"Browser changed unnoticed");
+            args["browser_proxy_port"]="7890";
+            Check(!Operation.Valid("request_access",args),"Remote proxy injection");
+            args.Remove("browser_proxy_port");
+            args["browser_engine"]="firefox";
+            Check(!Operation.Valid("request_access",args),"Same-account Firefox accepted");
+            args["browser_engine"]="edge";
+            args.Remove("start_url");
+            Check(!Operation.Valid("request_access",args),"Engine without origin");
+            var origin=new[]{"https://www.baidu.com/"};
+            var challenge="https://bioc-static.cdn.bcebos.com/pages/ds_svcp.html?test=1";
+            Check(VerificationScope.Supports(new[]{"https://www.baidu.com"}) &&
+                VerificationScope.Supports(new[]{"https://WWW.BAIDU.COM/"}) &&
+                !VerificationScope.Supports(new[]{"https://www.baidu.com/other"}) &&
+                VerificationScope.IsChallenge(challenge) &&
+                !VerificationScope.IsChallenge(challenge.Replace(".com/",".com.example.org/")) &&
+                !VerificationScope.IsChallenge(challenge.Replace("https:","http:")) &&
+                !VerificationScope.IsChallenge(challenge.Replace("ds_svcp","other")) &&
+                !VerificationScope.Supports(new[]{"https://www.baidu.com.example.org/"}),"Verification origin");
+            using (var narrow=new SiteRoute(origin,null))
+            using (var opted=new SiteRoute(origin,null,true))
+            {
+                string domain;
+                foreach(string url in VerificationScope.Endpoints(origin).Skip(1))
+                {
+                    string line="CONNECT "+new Uri(url).Host+":443 HTTP/1.1";
+                    Check(!narrow.AllowedTarget(line,out domain) && opted.AllowedTarget(line,out domain) &&
+                        !opted.Permitted(url) && !opted.Permitted(challenge),"Verification network and page scopes");
+                }
+                Check(opted.Sites.Length==1 && opted.Permitted(origin[0]) &&
+                    !opted.AllowedTarget("CONNECT other.baidu.com:443 HTTP/1.1",out domain),"Unexpected expansion");
+            }
+            Check(VerificationDialog.Pixel(new System.Drawing.Size(576,500),new System.Drawing.Point(288,250),false)
+                == new System.Drawing.Point(576,400) &&
+                !VerificationDialog.Pixel(new System.Drawing.Size(576,500),new System.Drawing.Point(4,4),false).HasValue,
+                "Local preview scaling");
+            const string host="example.org";
+            string[] pages={"https://example.org/"};
+            var endpoint=BrowserTask.SelectRoute(pages,BrowserTask.TaskRoute("7890",""));
+            Check(endpoint.Address.Equals(System.Net.IPAddress.Loopback) && endpoint.Port==7890,"Local port not bound");
+            foreach(var bad in new[]{"0","65536","-1","+80","80/","80:90","080","localhost","1.2.3.4","http://example.org"})
+            {
+                bool rejected=false;
+                try { BrowserTask.TaskRoute(bad,""); } catch(ArgumentException) { rejected=true; }
+                Check(rejected,"Invalid proxy port");
+            }
+            bool excluded=false;
+            try { BrowserTask.TaskRoute("7890","*"); } catch(InvalidOperationException) { excluded=true; }
+            Check(excluded,"Ignored NO_PROXY");
+            var fake=System.Net.IPAddress.Parse("198.18.1.2");
+            var real=System.Net.IPAddress.Parse("8.8.8.8");
+            using(var direct=new SiteRoute(pages,null))
+            using(var via=new SiteRoute(pages,new System.Net.IPEndPoint(System.Net.IPAddress.Loopback,9000)))
+            {
+                direct.CheckAddresses(host,new[]{real});
+                foreach(var ip in new[]{fake,System.Net.IPAddress.Parse("2001:2::2")})
+                {
+                    bool blocked=false;
+                    try { direct.CheckAddresses(host,new[]{real,ip}); }
+                    catch(LiveFailure e) { blocked=e.Code=="proxy_required"; }
+                    Check(blocked && direct.NeedsProxy(host) && !direct.NeedsProxy("example.net"),"Synthetic route or host mismatch");
+                    via.CheckAddresses(host,new[]{ip});
+                    direct.BeginVisit(host);
+                    Check(!direct.NeedsProxy(host) && !via.NeedsProxy(host),"Stale route diagnostic");
+                }
+                foreach(var route in new[]{direct,via})
+                {
+                    bool blocked=false;
+                    try { route.CheckAddresses(host,new[]{fake,System.Net.IPAddress.Loopback}); }
+                    catch(LiveFailure e) { blocked=e.Code=="scope"; }
+                    Check(blocked && !route.NeedsProxy(host),"Private address must stay blocked with or without proxy");
+                }
+            }
+            Console.WriteLine("PASS direct, synthetic, scoped proxy and private-address denial");
+        }
+
+        // Hold the first CONNECT on a dedicated loopback socket. Nothing is
+        // forwarded to a website. Revocation must close it before proxy timeout.
+        private static void RevokeFirefoxLaunch()
+        {
+            var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+            listener.Start();
+            try
+            {
+                using (var owner=new Coordinator())
+                using (var server=new AccessServer(owner))
+                using (var client=new Client())
+                {
+                    Check(SpinWait.SpinUntil(()=>server.Available,3000),"Test pipe unavailable");
+                    var pending=client.Tool("request_access",new {mode="browser",prepare=true,
+                        execution_mode="independent",require_agent=true,start_url="https://example.org/",
+                        network_scope="public_https",permissions=new[]{"read"},duration_minutes=1,purpose="启动撤权测试"});
+                    string code=(string)pending["code"];
+                    var options=new Options {Kind=SpaceKind.Browser,Engine="firefox",UseAgent=true,
+                        Pages=new[]{"https://example.org/"},PublicHttps=true,ShareLocalProxy=true,Minutes=1,
+                        BrowserProxyPort=((System.Net.IPEndPoint)listener.LocalEndpoint).Port.ToString()};
+                    var loading=Task.Run(delegate {
+                        try { owner.Start(options,code); return false; }
+                        catch (OperationCanceledException) { return true; }
+                    });
+                    Check(SpinWait.SpinUntil(()=>listener.Pending() || loading.IsCompleted,25000) &&
+                        listener.Pending(),"Browser never contacted test proxy");
+                    using (var socket=listener.AcceptTcpClient())
+                    {
+                        socket.ReceiveTimeout=3200;
+                        var stream=socket.GetStream();
+                        Check(stream.ReadByte()=='C' && owner.State().Starting,"Expected pending CONNECT");
+                        var timer=System.Diagnostics.Stopwatch.StartNew();
+                        Check(owner.Revoke(code),"Missing startup approval");
+                        try { while (stream.ReadByte()!=-1) {} }
+                        catch (IOException ex)
+                        {
+                            var cause=ex.InnerException as System.Net.Sockets.SocketException;
+                            if (cause==null || cause.SocketErrorCode!=System.Net.Sockets.SocketError.ConnectionReset) throw;
+                        }
+                        Check(timer.ElapsedMilliseconds<3500,"Proxy remained active after cancellation");
+                        Console.WriteLine("PASS revoked during Firefox CONNECT, socket closed in {0} ms",timer.ElapsedMilliseconds);
+                    }
+                    Check(loading.Wait(8000) && loading.Result && owner.State().Space==null &&
+                        !owner.State().Starting && !owner.State().Stopping && !owner.State().CleanupFailed &&
+                        Equals(client.Tool("get_workspace_status",new {mode="browser"})["state"],"disconnected"),
+                        "Revoked launch created a workspace or did not settle");
+                }
+            }
+            finally { listener.Stop(); }
+        }
+
+        // Explicit opt-in online integration test. The approval is simulated on a
+        // dedicated test pipe. Only follow the example site's link to IANA.
+        internal static int PublicBrowser(bool agent=false)
+        {
+            if (agent) RevokeFirefoxLaunch();
+            using(var owner=new Coordinator())
+            using(var server=new AccessServer(owner))
+            {
+                Check(SpinWait.SpinUntil(()=>server.Available,3000),"Test pipe unavailable");
+                using(var client=new Client())
+                {
+                    var args=new Map {{"mode","browser"},{"execution_mode",agent?"independent":"current_user"},
+                        {"require_agent",agent},{"start_url","https://example.org/"},{"network_scope","public_https"},
+                        {"permissions",new[]{"read","interact","view"}},{"prepare",true},{"one_frame",true},
+                        {"duration_minutes",2},{"purpose","测试跨站访问"}};
+                    if (!agent) args["browser_engine"]="edge";
+                    else
+                    {
+                        args["permissions"]=new[]{"read","interact"};
+                        args.Remove("one_frame");
+                    }
+                    var pending=client.Tool("request_access",args);
+                    var request=owner.State().Request;
+                    Check(Equals(pending["network_scope"],"public_https") && owner.State().Space==null,"Preapproval");
+                    var options=BrowserOffer.From(request).Launch(request);
+                    Console.WriteLine("Opening {0}; agent={1}, approved proxy={2}",options.Engine,options.UseAgent,options.ShareLocalProxy);
+                    owner.Start(options,(string)pending["code"]);
+                    using(var watch=new UsageSample.ForegroundCheck(owner.State().Space))
+                    {
+                        var status=client.Tool("get_workspace_status",new {mode="browser"});
+                        Check(Equals(status["state"],"connected") && Equals(status["network_scope"],"public_https") &&
+                            Equals(status["executionMode"],agent?"independent":"current_user") &&
+                            Equals(status["executionIdentity"],agent?"light_space_agent":"current_user") &&
+                            Equals(status["engine"],agent?"firefox":"edge"),"Mismatch");
+                        var id=(string)status["workspace_id"];
+                        var read=new {workspace_id=id,offset=0};
+                        var first=client.Tool("inspect_controls",read);
+                        Check(Equals(first["site"],"example.org"),"Unexpected homepage");
+                        var link=((object[])first["controls"]).Cast<Map>().First(x=>Equals(x["role"],"link") &&
+                            (Equals(x["value"],"iana.org") || Equals(x["value"],"www.iana.org")));
+                        client.Tool("invoke_control",new {workspace_id=id,control_id=link["control_id"]});
+                        Map page=null;
+                        for(int i=0;i<10;i++)
+                        {
+                            Thread.Sleep(750);
+                            page=client.Tool("inspect_controls",read);
+                            if (Equals(page["site"],"www.iana.org") && page["title"].ToString().Contains("Example")) break;
+                        }
+                        Check(Equals(page["site"],"www.iana.org") && page["title"].ToString().Contains("Example"),"Unexpected destination");
+                        if (agent)
+                        {
+                            Reject(client.Raw("capture_workspace",new {workspace_id=id}),"not_granted");
+                            var more=client.Tool("request_access",new {workspace_id=id,mode="browser",
+                                execution_mode="independent",require_agent=true,permissions=new[]{"read","interact","view"},
+                                one_frame=true,duration_minutes=2,purpose="追加一张结果截图"});
+                            Check(Equals(more["change"],"pending") && !Equals(more["code"],pending["code"]),"Amendment");
+                            Reject(client.Raw("inspect_controls",read),"awaiting_approval");
+                            owner.Authorize((string)more["code"],Rights.Read|Rights.Interact|Rights.View,true);
+                            var after=client.Tool("get_workspace_status",new {mode="browser"});
+                            Check(Equals(after["workspace_id"],id) && Equals(after["change"],"approved") &&
+                                Equals(after["executionIdentity"],"light_space_agent") && Equals(after["network_scope"],"public_https") &&
+                                (int)after["expiresIn"] <= (int)status["expiresIn"] &&
+                                Equals(client.Tool("inspect_controls",read)["site"],"www.iana.org"),"Lost workspace after grant");
+                        }
+                        var image=client.Tool("capture_workspace",new {workspace_id=id});
+                        Check(((byte[])image["png"]).Length>1500,"Missing PNG");
+                        Reject(client.Raw("capture_workspace",new {workspace_id=id}),"not_granted");
+                        if (agent) Console.WriteLine("PASS independent view amendment, suspended access, same page and single frame");
+                    }
+                    client.Tool("revoke_permission",new {workspace_id=owner.State().Space.Id,permission="all"});
+                    Check(SpinWait.SpinUntil(()=>owner.State().Space==null && !owner.State().Stopping,7000) &&
+                        !owner.State().CleanupFailed,"Public browser left active");
+                    Console.WriteLine("PASS simulated approval, MCP {0} example.org to www.iana.org, image, release and shutdown",options.Engine);
+                }
+            }
             return 0;
         }
 
@@ -251,7 +528,7 @@ namespace LightSpace
             {
                 var request = new { mode = "files", purpose = "整理样本甲", permissions = new[] { "read", "write" }, duration_minutes = 3 };
                 var schema = (Map)((Map)((object[])client.Call("tools/list", new { })["tools"])[0])["inputSchema"];
-                Check(((Map)schema["properties"]).Count == 11 && ((Map)schema["properties"]).ContainsKey("execution_mode") && ((object[])schema["required"]).Length == 0, "Proposal schema missing");
+                Check(((Map)schema["properties"]).Count == 13 && ((Map)schema["properties"]).ContainsKey("network_scope") && ((Map)schema["properties"]).ContainsKey("execution_mode") && ((object[])schema["required"]).Length == 0, "Proposal schema missing");
                 foreach (var bad in new object[] {
                     new { mode="application",purpose="x",app_name=@"C:\test.exe",prepare=true,require_agent=true,duration_minutes=1,permissions=new[]{"read"} },
                 new { mode="application",purpose="x",app_name="程序",prepare=true,require_agent=false,duration_minutes=1,permissions=new[]{"read"} },

@@ -10,10 +10,10 @@ namespace LightSpace
     // An untrusted suggestion, never a grant. Bound to one code for its entire lifetime.
     internal sealed class Proposal
     {
-        internal readonly string Purpose, Mode, AppName, StartUrl, ExecutionMode;
+        internal readonly string Purpose, Mode, AppName, StartUrl, ExecutionMode, BrowserEngine;
         internal readonly int Minutes;
         internal readonly Rights Requested;
-        internal readonly bool Single, RequireAgent;
+        internal readonly bool Single, RequireAgent, PublicHttps;
 
         internal Proposal(Map args)
         {
@@ -22,11 +22,19 @@ namespace LightSpace
             ExecutionMode = Wire.Field(args,"execution_mode") as string;
             AppName = Wire.Field(args,"app_name") as string;
             StartUrl = Wire.Field(args,"start_url") as string;
+            BrowserEngine = Wire.Field(args,"browser_engine") as string;
+            PublicHttps = Equals(Wire.Field(args,"network_scope"),"public_https");
             Minutes = (int)args["duration_minutes"];
             foreach (string name in (object[])args["permissions"])
                 Requested |= (Rights)Enum.Parse(typeof(Rights), name, true);
             Single = (Requested & Rights.View) != 0 && !Equals(Wire.Field(args, "one_frame"), false);
             RequireAgent = Equals(Wire.Field(args, "require_agent"), true);
+        }
+
+        internal bool MatchesBrowser(Options o)
+        {
+            return PublicHttps==o.PublicHttps && (StartUrl==null || (o.Kind==SpaceKind.Browser && o.Engine==(BrowserEngine??"firefox") &&
+                o.Pages!=null && o.Pages.Length==1 && o.Pages[0]==StartUrl));
         }
 
         // Legacy require_agent=false allowed a human to choose the account.
@@ -41,7 +49,7 @@ namespace LightSpace
 
         internal bool Matches(Proposal other)
         {
-            return other != null && ExecutionMode == other.ExecutionMode && AppName == other.AppName && StartUrl == other.StartUrl && Mode == other.Mode && Purpose == other.Purpose && Minutes == other.Minutes &&
+            return other != null && PublicHttps == other.PublicHttps && BrowserEngine == other.BrowserEngine && ExecutionMode == other.ExecutionMode && AppName == other.AppName && StartUrl == other.StartUrl && Mode == other.Mode && Purpose == other.Purpose && Minutes == other.Minutes &&
                 Requested == other.Requested && Single == other.Single && RequireAgent == other.RequireAgent;
         }
     }
@@ -95,6 +103,7 @@ namespace LightSpace
         private int version, logVersion, epoch;
         private string lastStop;
         private CancellationTokenSource initializing, navigation;
+        private Connection launchOwner;
         private readonly ManualResetEventSlim settled = new ManualResetEventSlim(true);
         private readonly Func<long> now;
 
@@ -144,14 +153,20 @@ namespace LightSpace
             CancellationTokenSource startup;
             lock (gate)
             {
+                if (options.PublicHttps && consentCode==null)
+                    throw new InvalidOperationException("需要本人明确批准本次跨站浏览。");
                 if (consentCode != null) CheckLaunchConsent(options,consentCode);
                 if (disposed || starting || stopping || space != null || cleanupFailed)
                     throw new InvalidOperationException("上一个任务尚未结束。");
                 if (peer != null && peer.Request != null)
                 {
-                    if (now() >= peer.Until) Release("准备申请已过期", "expired");
+                    if (now() >= peer.Until)
+                    {
+                        Release("准备申请已过期", "expired");
+                        if (consentCode!=null) throw new InvalidOperationException("启动申请已过期。");
+                    }
                     else if (peer.Request.Mode != options.Kind.ToString().ToLowerInvariant() ||
-                        !peer.Request.AllowsIdentity(options.UseAgent))
+                        !peer.Request.AllowsIdentity(options.UseAgent) || !peer.Request.MatchesBrowser(options))
                         throw new InvalidOperationException("所选任务或账户与申请不符。请核对目标，或先拒绝申请。");
                     else if (options.Kind==SpaceKind.Application &&
                         ((peer.Request.Requested & Rights.Pointer)!=0 && !options.AllowCanvas ||
@@ -160,6 +175,7 @@ namespace LightSpace
                         throw new InvalidOperationException("所选程序的操作范围与申请不符。请核对画面操作和只读限制。");
                 }
                 startup = initializing = new CancellationTokenSource(30000);
+                launchOwner = consentCode==null ? null : peer;
                 starting = true;
                 settled.Reset();
                 version++;
@@ -175,7 +191,11 @@ namespace LightSpace
                     if (consentCode != null) CheckLaunchConsent(options,consentCode);
                     if (peer != null)
                     {
-                        if (now() >= peer.Until) Release("准备申请已过期", "expired");
+                        if (now() >= peer.Until)
+                        {
+                            Release("准备申请已过期", "expired");
+                            if (consentCode!=null) throw new OperationCanceledException("启动申请已过期。");
+                        }
                         else if (peer.Request == null || peer.Request.Mode != created.Mode ||
                             !peer.Request.AllowsIdentity(created.IsAgent) || (peer.Request.Requested & ~created.Available) != 0)
                             throw new InvalidOperationException("所选程序或操作范围与申请不符，请重新选择或拒绝申请。");
@@ -193,6 +213,7 @@ namespace LightSpace
                     AccessChanged();
                     starting = false;
                     initializing = null;
+                    launchOwner = null;
                     lastStop = null;
                     version++;
                     settled.Set();
@@ -208,6 +229,7 @@ namespace LightSpace
                 {
                     cancelled = stopping || disposed;
                     initializing = null;
+                    launchOwner = null;
                     Record("任务启动未完成");
                     starting = false;
                     stopping = false;
@@ -304,6 +326,19 @@ namespace LightSpace
             }
         }
 
+        internal Func<bool> LocalTicket(Workspace expected)
+        {
+            lock (gate)
+            {
+                var issued=epoch;
+                return delegate {
+                    lock (gate)
+                        return !disposed && !stopping && paused && space==expected && issued==epoch &&
+                            now()<until && expected.Valid;
+                };
+            }
+        }
+
         internal void PauseIfConnected(Workspace expected)
         {
             lock (gate)
@@ -337,6 +372,19 @@ namespace LightSpace
         {
             if (peer == null) return;
             CancelNavigation();
+            // Cancel only a launch bound to this exact proposal. A separately
+            // started local task must not be interrupted by an unrelated client.
+            if (starting && !stopping && space==null && launchOwner==peer)
+            {
+                stopping=true;
+                initializing.Cancel();
+            }
+            if (space!=null && space.PublicHttps && !stopping)
+            {
+                var finished=space;
+                finished.EndPublicNetwork();
+                ThreadPool.QueueUserWorkItem(_=>Stop("跨站浏览授权结束，已关闭本次网络连接",finished));
+            }
             peer.EndReason = reason;
             peer.Rights = Rights.None;
             peer.Released = true;
@@ -508,7 +556,7 @@ namespace LightSpace
             {
                 var prepared = client.Request;
                 return Wire.Success(new { state="pending", needs_setup=true, code=client.Code,
-                    mode=prepared.Mode, executionMode=prepared.ExecutionMode, app_name=prepared.AppName, start_url=prepared.StartUrl, requestedPermissions=Names(prepared.Requested), durationMinutes=prepared.Minutes,
+                    mode=prepared.Mode, executionMode=prepared.ExecutionMode, app_name=prepared.AppName, start_url=prepared.StartUrl, browser_engine=prepared.BrowserEngine, network_scope=prepared.PublicHttps ? "public_https" : null, requestedPermissions=Names(prepared.Requested), durationMinutes=prepared.Minutes,
                     oneFrame=prepared.Single, requireAgent=prepared.RequireAgent, expiresIn=Seconds(client.Until),
                     hint="请告诉本人核对码、目标、时长和权限，在轻境内批准。调用 get_workspace_status 传 mode 与 wait_seconds=25 等待批准，仍 pending 可再等，断开即停。" });
             }
@@ -525,7 +573,7 @@ namespace LightSpace
             }
             return Wire.Success(new { state = paused ? "paused" : "connected", workspace_id = space.Id, mode = space.Mode,
                 executionMode = space.ExecutionMode, executionIdentity = space.ExecutionIdentity, engine = space.Engine,
-                permissions = Names(client.Rights), change = client.ChangeResult, expiresIn = Seconds(client.Until), oneFrame = client.OneFrame, busy });
+                network_scope=space.NetworkScope, permissions = Names(client.Rights), change = client.ChangeResult, expiresIn = Seconds(client.Until), oneFrame = client.OneFrame, busy });
         }
 
         internal object Invoke(Connection client, string name, Map args)
@@ -572,6 +620,8 @@ namespace LightSpace
                     client.Released = true;
                     return Wire.Failure("no_task", "请先在人机界面启动任务。");
                 }
+                if (name=="request_access" && space.PublicHttps && peer==null)
+                    return Deny("task_active","跨站浏览仅限原授权连接。请结束原任务再申请。");
                 if (name=="request_access" && space.Kind==SpaceKind.Window && (space.Available & Rights.Interact)!=0 && args.Count==0)
                     return Deny("proposal_required","操作已有窗口必须明确提交权限和时长。");
                 if (name == "request_access" && space.Lab != null && args.Count == 0)
@@ -641,6 +691,7 @@ namespace LightSpace
                         executionMode = space.ExecutionMode, executionIdentity = space.ExecutionIdentity, engine = space.Engine,
                         expiresIn = Seconds(client.Until), oneFrame = client.OneFrame, busy,
                         resources = new {
+                            network_scope = space.NetworkScope,
                             view = (rights & Rights.View) == 0 ? null : space.Kind == SpaceKind.Window ? "one_selected_window" : "current_workspace",
                             text = !canRead ? null : space.Kind==SpaceKind.Window ? "shared_window_controls_only" : space.Lab != null ? "material_text_and_own_run" : space.IsLive ? "current_text_and_controls" : space.Kind == SpaceKind.Files ? "task_snapshots" : space.Kind == SpaceKind.Note ? "task_note" : "current_article",
                             inputCount = canRead && space.Kind == SpaceKind.Files ? (int?)space.Inputs.Length : null,

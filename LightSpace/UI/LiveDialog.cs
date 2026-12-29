@@ -14,7 +14,8 @@ namespace LightSpace
         private readonly Proposal request;
         private readonly ComboBox choice, duration;
         private readonly Label status, note;
-        private readonly TextBox sites, path;
+        private readonly TextBox sites, path, proxyPort;
+        private readonly Label proxyLabel;
         private readonly ActionButton browse;
         private readonly CheckBox proxy, trust, independentApp, canvas, hosted, messages;
         private ApplicationImage selected;
@@ -75,9 +76,18 @@ namespace LightSpace
                 sites.AccessibleName = "本次允许的站点";
                 sites.MaxLength = 16400;
                 sites.Place(24, 227, W - 48, H - 227 - 156);
-                proxy = Ui.Check(this, "仅本次使用已配置的本机 HTTP 代理（无需登录）");
-                proxy.Place(24, H - 152, W - 48, 30);
-                sites.TextChanged += delegate { UpdateChoice(); };
+                proxy = Ui.Check(this, "本次使用本机 HTTP 代理（无需登录）");
+                proxy.Place(24, H - 152, W - 307, 30);
+                proxyLabel=Ui.TextLabel(this,"127.0.0.1 端口",13,false,Ui.Muted);
+                proxyLabel.Place(W-250,H-152,123,30);
+                proxyPort=Ui.Input(this,false);
+                proxyPort.AccessibleName="本次本机 HTTP 代理端口";
+                proxyPort.Place(W-121,H-152,97,30);
+                proxy.CheckedChanged+=delegate {
+                    UpdateChoice();
+                    if (proxyPort.Enabled) proxyPort.Text=BrowserOffer.LocalPort()??"";
+                };
+                sites.TextChanged += delegate { proxy.Checked=false; UpdateChoice(); };
             }
             else
             {
@@ -128,6 +138,7 @@ namespace LightSpace
             }
             choice.SelectedIndexChanged += delegate
             {
+                if (web) proxy.Checked=false;
                 if (currentOnly && independentApp!=null) independentApp.Checked=false;
                 if (trust != null) { pickVersion++; selected = null; imageError = null; trust.Checked = hosted.Checked = messages.Checked = canvas.Checked = false; path.Text = ""; }
                 UpdateChoice();
@@ -139,6 +150,13 @@ namespace LightSpace
                 independentApp.Enabled=currentOnly;
                 canvas.Checked=(request.Requested & Rights.Pointer)!=0;
                 Heading.Text="选择程序 · "+request.AppName;
+            }
+            if (web && currentOnly && request.BrowserEngine!=null)
+            {
+                choice.SelectedIndex=request.BrowserEngine=="edge"?2:1;
+                choice.Enabled=false;
+                sites.Text=request.StartUrl;
+                sites.ReadOnly=true;
             }
             UpdateChoice();
         }
@@ -186,7 +204,11 @@ namespace LightSpace
                     : "同账户后台。使用临时配置，不加载日常扩展。浏览器仍拥有你的文件和网络权限。");
                 proxy.Enabled = !String.IsNullOrWhiteSpace(sites.Text);
                 if (!proxy.Enabled) proxy.Checked = false;
-                note.Set(proxy.Enabled ? "最多 8 个网址，放行这些主机名下的 HTTPS 请求。跨站资源可能被拦截。只有信任代理时才勾选。"
+                proxyLabel.Visible=proxyPort.Visible=choice.SelectedIndex>0;
+                proxyPort.Enabled=proxy.Checked && choice.SelectedIndex>0;
+                if (!proxyPort.Enabled) proxyPort.Clear();
+                note.Set(proxyPort.Enabled ? "端口留空使用已配置的代理，或填写可信的本机 HTTP 代理端口。仅本次使用，不保存，不更改系统设置。" :
+                    proxy.Enabled ? "最多 8 个网址，只允许这些主机的 HTTPS 请求。若网络使用虚拟地址（Fake IP），请仅在信任本机代理时勾选上方选项。"
                     : "离线示例无需网站。可在「操作控件」中试填文字、调用按钮，或让 Codex 在授权后操作。");
                 if (currentOnly && choice.SelectedIndex<=0)
                 {
@@ -302,6 +324,11 @@ namespace LightSpace
                     if (data.Pages.Length > 8) throw new ArgumentException("每次最多 8 个网址。");
                     foreach (var url in data.Pages) BrowserTask.Validate(url);
                     data.ShareLocalProxy = proxy.Checked && data.Pages.Length != 0;
+                    if (data.ShareLocalProxy && !data.UseAgent && !String.IsNullOrWhiteSpace(proxyPort.Text))
+                    {
+                        data.BrowserProxyPort=proxyPort.Text.Trim();
+                        BrowserTask.TaskRoute(data.BrowserProxyPort,Environment.GetEnvironmentVariable("NO_PROXY"));
+                    }
                 }
                 else
                 {

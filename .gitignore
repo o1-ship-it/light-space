@@ -8,6 +8,8 @@
 *.zip
 
 # Local settings and credentials
+browser.local.txt
+browser.local.txt.*.bak
 .env
 .env.*
 !.env.example

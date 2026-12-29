@@ -371,7 +371,8 @@ namespace LightSpace
                 if (preparing && tab!=2)
                 {
                     heading.Set("收到申请");
-                    summary.Set("核对连接码和用途，确认是你发起的任务。");
+                    summary.Set(loading ? "正在启动，请稍候…" : error && message!=null ?
+                        "准备未完成，请查看下方的错误提示。" : "核对连接码和用途，确认是你发起的任务。");
                 }
                 jump.Visible = !preparing && (active || tab != 0);
                 jump.Set(tab == 1 ? "返回工作台" : pending ? "核对并授权" : "连接授权");
@@ -405,7 +406,6 @@ namespace LightSpace
                     line = s.Changing ? "待确认。原权限已暂挂，批准也不会延长原截止时间。" : "请核对连接码和权限。尚未授权。";
                     color = Ui.Amber;
                 }
-                if (preparing) line="请先核对目标和权限。点击批准后才允许访问。";
                 if (paired && !pending && (message == null || clock.ElapsedMilliseconds >= messageUntil))
                 {
                     var label = (second.Space!=null ? second.Space.Mode : second.Request.Mode)=="browser" ? "浏览器" : "应用";
@@ -418,6 +418,13 @@ namespace LightSpace
                 {
                     line = "两项都授权后，同一助手可以在两边传递已读内容。";
                     color = Ui.Amber;
+                }
+                if (preparing)
+                {
+                    // A new request or launch clears message. Keep a failed setup visible until then.
+                    if (loading) line="正在启动任务，请稍候。启动后还需核对授权。";
+                    else if (error && message!=null) { line=message; color=Ui.Red; }
+                    else line="请先核对目标和权限。点击批准后才允许访问。";
                 }
                 if (cleanupError) { line = "部分任务进程未确认清理。请退出后检查，暂不启动新任务。"; color = Ui.Red; }
                 status.Set(line);
@@ -450,7 +457,7 @@ namespace LightSpace
             {
                 var state=Controller.State();
                 var request=state.Space==null ? state.Request : null;
-                string grant=request!=null && request.AppName!=null ? state.Code : null;
+                string grant=request!=null && (request.AppName!=null || request.BrowserEngine!=null) ? state.Code : null;
                 using (var sheet = new LiveDialog(kind == SpaceKind.Browser,false,request,grant))
                 {
                     if (sheet.ShowDialog(this)!=DialogResult.OK) return;

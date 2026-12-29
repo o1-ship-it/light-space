@@ -79,11 +79,49 @@ namespace LightSpace
                     var start=Children(sheet).OfType<ActionButton>().Single(b=>b.Text=="启动任务" || b.Text=="批准并启动");
                     Require(pick.SelectedIndex==0 && !start.Enabled && sheet.AcceptButton==null,"Automatic browser choice");
                     await Snapshot("56-compat-browser",sheet);
+                    var port=Children(sheet).OfType<TextBox>().Single(c=>c.AccessibleName=="本次本机 HTTP 代理端口");
+                    var pages=Children(sheet).OfType<TextBox>().Single(c=>c.AccessibleName=="本次允许的站点");
+                    var useProxy=Children(sheet).OfType<CheckBox>().Single(c=>c.Text.Contains("本机 HTTP 代理"));
+                    pick.SelectedIndex=2;
+                    pages.Text="https://example.org/";
+                    Require(!useProxy.Checked && !port.Enabled,"Proxy silently selected");
+                    useProxy.Checked=true;
+                    Require(port.Visible && port.Enabled,"Missing proxy port");
+                    port.Text="7890";
+                    await Snapshot("58-task-proxy",sheet);
+                    pages.Text="https://example.net/";
+                    Require(!useProxy.Checked && !port.Enabled && port.Text=="","Proxy selection survived changed site");
                     sheet.Close();
                 });
+                // Invalid HTTP is rejected locally, before a browser or network request.
+                // A failed launch must remain visible while the request is still pending.
+                var pendingCode=owner.State().Code;
+                await manager.BeginTask(new Options { Kind=SpaceKind.Browser,UseAgent=false,
+                    Engine="edge",Pages=new[]{"http://example.invalid/"},Minutes=3 });
+                manager.Sync();
+                Require(owner.State().Space==null && pendingCode!=null && owner.State().Code==pendingCode &&
+                    Children(manager).OfType<Label>().Any(c=>c.Visible && c.ForeColor==Ui.Red &&
+                        c.Text.Contains("公开的 HTTPS")),"Startup error hidden by pending setup");
+                await Snapshot("57-browser-error");
                 Act("拒绝");
             }
-            log.WriteLine("PASS current-user opt-in cleared on decline, named launch, browser needs local choice");
+            using(var client=new Client())
+            {
+                var req=new{mode="browser",execution_mode="current_user",require_agent=false,
+                    browser_engine="edge",start_url="https://example.org/",permissions=new[]{"read","interact","view"},
+                    prepare=true,one_frame=true,duration_minutes=3,purpose="核对浏览器快捷授权"};
+                var pending=await Task.Run(()=>client.Tool("request_access",req));
+                manager.Sync();
+                var launch=Children(manager).OfType<ActionButton>().Single(b=>b.Visible && b.Text.StartsWith("批准 Edge"));
+                var site=Children(manager).OfType<TextBox>().Single(c=>c.Visible && c.AccessibleName=="核对本次启动目标");
+                Require(launch.Enabled && site.ReadOnly && site.Text.Contains(req.start_url) &&
+                    site.Text.Contains("Edge") && owner.State().Space==null && Equals(pending["browser_engine"],"edge"),
+                    "Unsafe quick browser launch");
+                await Snapshot("59-browser-launch");
+                Act("拒绝");
+                Require(owner.State().Code==null && owner.State().Space==null,"Decline leaked a browser");
+            }
+            log.WriteLine("PASS opt-in reset, browser selection, explicit site preview, refusal without launch");
         }
 
         private static async Task StartAndExtend()

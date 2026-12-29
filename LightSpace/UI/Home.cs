@@ -50,7 +50,8 @@ namespace LightSpace
     internal sealed class SetupRequest : Surface
     {
         private readonly Label title, code, purpose, details, hint, policy;
-        private readonly ActionButton choose, reject, library;
+        private readonly ActionButton choose, reject, library, approveBrowser;
+        private BrowserOffer browserOffer;
         private AppEntry match;
         private Proposal shown;
         private readonly TextBox target;
@@ -71,6 +72,11 @@ namespace LightSpace
             details=Ui.TextLabel(this,"",15,false,Ui.Deep);
             hint=Ui.TextLabel(this,"",14,false,Ui.Muted);
             policy=Ui.TextLabel(this,"",14,false,Ui.Muted);
+            policy.Click+=delegate {
+                if (browserOffer!=null && !shown.PublicHttps && browserOffer.Verification)
+                    MessageBox.Show(manager,VerificationScope.Notice(new[]{browserOffer.Site}),
+                        "本次验证站点",MessageBoxButtons.OK,MessageBoxIcon.Information);
+            };
             target=Ui.Input(this,false,true);
             target.AccessibleName="核对本次启动目标";
             library=Ui.Button(this,"应用库",delegate
@@ -80,6 +86,25 @@ namespace LightSpace
                 shown=null;
                 manager.Sync();
             },Tone.Normal,Glyph.Folder);
+            approveBrowser=Ui.Button(this,"批准浏览器",async delegate
+            {
+                var state=manager.Controller.State();
+                var offer=browserOffer;
+                if (offer==null || current==null || state.Code!=current || state.Request!=shown ||
+                    state.Space!=null || state.Starting || state.Stopping) return;
+                var request = shown;
+                var token = current;
+                try
+                {
+                    var options = offer.Launch(request);
+                    // The button and the inline scope refer to this exact immutable offer.
+                    options.LocalVerification = offer.Verification;
+                    if (shown != request || current != token) return;
+                    await manager.BeginTask(options,token);
+                }
+                catch(InvalidOperationException ex) { manager.Report(ex.Message,true); }
+            },Tone.Accent,Glyph.Next);
+            approveBrowser.Visible=false;
             currentConsent=Ui.Check(this,"本次用我的账户");
             currentConsent.ForeColor=Ui.Amber;
             currentConsent.Visible=false;
@@ -87,6 +112,7 @@ namespace LightSpace
             {
                 var check=manager.Controller.State();
                 if(current==null || check.Code!=current || check.Request!=shown || check.Space!=null) return;
+                if (shown.PublicHttps) return;
                 if(!quick) { manager.Choose(mode); return; }
                 if(CurrentQuick && (!currentConsent.Checked || match==null || match.Draw)) return;
                 try
@@ -117,6 +143,7 @@ namespace LightSpace
                 target.Place(gap,gap+183,w-2*gap,30);
                 policy.Place(gap,gap+215,w-2*gap,Math.Max(25,h-gap*2-258));
                 library.Place(gap,h-gap-40,108,40);
+                approveBrowser.Place(gap,h-gap-40,Math.Min(210,w-2*gap-274),40);
                 currentConsent.Place(gap+118,h-gap-40,Math.Max(0,w-2*gap-390),40);
                 choose.Place(w-gap-156,h-gap-40,156,40);
                 reject.Place(w-gap-266,h-gap-40,98,40);
@@ -138,19 +165,29 @@ namespace LightSpace
                 if (request.AppName!=null)
                     try {match=AppLibrary.Local.Lookup(request.AppName);}
                     catch {failed=true;}
-                quick=match!=null || request.StartUrl!=null;
-                target.Text=match!=null ? match.Detail :
+                browserOffer=BrowserOffer.From(request);
+                quick=match!=null || (browserOffer==null && request.StartUrl!=null && request.RequireAgent);
+                target.Text=browserOffer!=null ? browserOffer.Name+"   ·   "+browserOffer.Route+"   ·   "+browserOffer.Site :
+                    match!=null ? match.Detail :
                     request.StartUrl!=null ? request.StartUrl :
                     request.AppName!=null ? (failed ? "本机记录不可用" : "未匹配名称。可在应用库中添加，或手动选择本次程序。") :
                     mode==SpaceKind.Window ? "只共享本人指定的一扇窗口。关闭共享不会结束外部程序。" : "由本人选择本次目标。";
                 target.Select(0,0);
             }
+            approveBrowser.Visible=browserOffer!=null;
+            approveBrowser.Symbol=request.PublicHttps ? Glyph.None : Glyph.Next;
+            if (browserOffer!=null) approveBrowser.Set("批准 "+browserOffer.Name+
+                (request.PublicHttps?" 跨站 HTTPS":browserOffer.Verification?" 含验证站点":
+                 browserOffer.Port!=null?" + 代理":" 直连"));
+            choose.Visible=!request.PublicHttps && !(browserOffer!=null && request.RequireAgent);
+            choose.Style=browserOffer!=null ? Tone.Normal : Tone.Accent;
             bool conflict=CurrentQuick && match!=null && match.Draw;
             currentConsent.Visible=CurrentQuick && !conflict;
             choose.Enabled=!conflict && (!CurrentQuick || currentConsent.Checked);
             target.Visible=true;
             library.Visible=mode==SpaceKind.Application;
-            title.Set(request.AppName!=null ? (AppLibrary.Temporary ? "临时联调 · " : "启动申请 · ")+request.AppName : request.StartUrl!=null ? "Firefox · "+new Uri(request.StartUrl).Host : "准备"+label);
+            title.Set(browserOffer!=null ? (request.StartUrl==null?"本机快捷启动 · ":"启动申请 · ")+new Uri(browserOffer.Site).IdnHost :
+                request.BrowserEngine!=null ? "同账户浏览器" : request.AppName!=null ? (AppLibrary.Temporary ? "临时联调 · " : "启动申请 · ")+request.AppName : request.StartUrl!=null ? "Firefox · "+new Uri(request.StartUrl).Host : "准备"+label);
             code.Set(current);
             purpose.Set("助手说明    "+request.Purpose);
             details.Set("申请    "+Coordinator.Describe(request.Requested)+"    ·    "+request.Minutes+" 分钟"+
@@ -160,13 +197,21 @@ namespace LightSpace
                 own ? "同账户后台 · 当前账户" : request.RequireAgent ? "独立账户 · LightSpaceAgent" : "请在下一步确认执行账户";
             hint.Set(identity+"    ·    核对码剩余 "+state.PairSeconds+" 秒");
             hint.ForeColor=policy.ForeColor=own || mode==SpaceKind.Window ? Ui.Amber : Ui.Muted;
-            policy.Set(conflict ? "这条记录要求独立账户绘制 .NET 窗口。请拒绝并重新申请独立账户。" :
+            policy.Cursor=browserOffer!=null && !request.PublicHttps && browserOffer.Verification ? Cursors.Hand : Cursors.Default;
+            policy.Set(browserOffer!=null && request.RequireAgent ?
+                (request.PublicHttps ? "跨站 HTTPS · 断开即结束。" : "仅起始站点。")+
+                (browserOffer.Port!=null ? "独立账户会使用所示本机代理，由代理最终解析。" : "使用独立 Firefox 临时配置。") :
+                browserOffer!=null ? (request.PublicHttps ?
+                "跨站 HTTPS · 可访问外站和资源。文件不隔离。"+(browserOffer.Port!=null?"由代理最终解析。":"断开即结束。") :
+                browserOffer.Verification ? "百度及 7 个验证主机（点击查看）· 文件不隔离。仅起始页可选手动设置。" :
+                "仅起始站点 · 用你的账户启动，文件不隔离。请核对网址、网络方式和权限。") :
+                conflict ? "这条记录要求独立账户绘制 .NET 窗口。请拒绝并重新申请独立账户。" :
                 own ? "不隔离文件权限。程序可以用你的权限读写文件和访问网络。仅在信任该程序时批准。" :
                 quick ? request.StartUrl!=null ? "将访问以上网址，同主机下的内容也可能加载。请核对完整地址。" :
                 (AppLibrary.Temporary ? "仅限本次联调。程序可联网，断开时自动关闭临时任务。" : "仅授予列出的权限。程序可联网，新增操作需另行批准。") :
                 mode==SpaceKind.Window ? "由你选择一扇窗口。控件操作可能修改真实内容，窗口处于前台时暂停操作。" :
                 "尚未授权。请先选择目标并核对权限。");
-            choose.Set(CurrentQuick ? "批准同账户启动" : quick ? "批准并启动" : mode==SpaceKind.Browser ? "选择浏览器" : mode==SpaceKind.Application ? "选择应用" : "选择目标");
+            choose.Set(browserOffer!=null ? "手动设置" : CurrentQuick ? "批准同账户启动" : quick ? "批准并启动" : mode==SpaceKind.Browser ? "选择浏览器" : mode==SpaceKind.Application ? "选择应用" : "选择目标");
         }
     }
 

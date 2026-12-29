@@ -106,6 +106,18 @@ namespace LightSpace
             return EnvironmentRoute(value, Environment.GetEnvironmentVariable("NO_PROXY"));
         }
 
+        // Only the local browser setup dialog supplies this optional port. No
+        // URL, credentials or endpoint may be proposed by the MCP client.
+        internal static IWebProxy TaskRoute(string port, string exclusions)
+        {
+            int n;
+            if (String.IsNullOrEmpty(port) || port.Length>5 || port[0]=='0' ||
+                !Int32.TryParse(port,System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture,out n) || n<1 || n>65535)
+                throw new ArgumentException("请输入 1 至 65535 的本机 HTTP 代理端口，或留空使用已配置的代理。");
+            return EnvironmentRoute("http://127.0.0.1:"+port,exclusions);
+        }
+
         internal static IWebProxy EnvironmentRoute(string value, string exclusions)
         {
             Uri uri;

@@ -11,7 +11,7 @@ namespace LightSpace
         {
             if (peer==null || peer.Approved || peer.Code!=code || peer.Request==null ||
                 now()>=peer.Until || peer.Released || peer.Request.Mode!=options.Kind.ToString().ToLowerInvariant() ||
-                !peer.Request.AllowsIdentity(options.UseAgent) ||
+                !peer.Request.AllowsIdentity(options.UseAgent) || !peer.Request.MatchesBrowser(options) ||
                 options.Kind!=SpaceKind.Application && options.Kind!=SpaceKind.Browser && options.Kind!=SpaceKind.Window)
                 throw new InvalidOperationException("申请已过期或目标已变更，请重新核对。");
         }

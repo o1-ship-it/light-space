@@ -72,7 +72,7 @@ namespace LightSpace
         private readonly ManagerForm host;
         private readonly Stopwatch clock = Stopwatch.StartNew();
         private readonly Label title, detail, meta, page, progressLabel;
-        private readonly ActionButton refresh, save, edit, keep, prev, next, interact, startPage, appWindow, appCheck, point, overview, keyboard, commands;
+        private readonly ActionButton verify, refresh, save, edit, keep, prev, next, interact, startPage, appWindow, appCheck, point, overview, keyboard, commands;
         private readonly CheckBox watch;
         private readonly ComboBox progress;
         private readonly FilesView files;
@@ -96,6 +96,8 @@ namespace LightSpace
             title = Ui.TextLabel(this, "", 16, true);
             detail = Ui.TextLabel(this, "", 13, false, Ui.Muted);
             refresh = Ui.Button(this, "刷新", delegate { Take(); }, Tone.Normal, Glyph.Refresh);
+            verify = Ui.Button(this,"本人验证",delegate { VerifyLocally(); },Tone.Tint);
+            verify.Visible=false;
             save = Ui.Button(this, "保存图片", delegate { SavePreview(); }, Tone.Accent, Glyph.Save);
             watch = Ui.Check(this, "每 2 秒观察");
             watch.CheckedChanged += delegate
@@ -175,6 +177,7 @@ namespace LightSpace
             keyboard.Visible=(value.Available & Rights.Keyboard)!=0;
             point.Visible = (value.Available & Rights.Pointer) != 0;
             startPage.Visible = value.Kind == SpaceKind.Browser;
+            verify.Visible = value.LocalBrowser!=null && value.LocalBrowser.LocalVerification;
             watch.Visible = window || value.IsLive;
             page.Visible = prev.Visible = next.Visible = note || reader || value.Kind == SpaceKind.Browser && value.PageCount > 1;
             progressLabel.Visible = reader;
@@ -192,6 +195,12 @@ namespace LightSpace
             title.Place(gap, 10, w - side, 27);
             detail.Place(gap, 37, w - side, 23);
             appCheck.Place(w-gap-309,17,92,36);
+            verify.Place(w-gap-309,17,92,36);
+            if (task!=null && task.LocalBrowser!=null && task.LocalBrowser.LocalVerification)
+            {
+                title.Place(gap,10,w-side-101,27);
+                detail.Place(gap,37,w-side-101,23);
+            }
             refresh.Place(w - gap - 208, 17, 87, 36);
             save.Place(w - gap - 112, 17, 112, 36);
             Lab.Place(gap, 12, w - 2 * gap, h - 24);
@@ -248,6 +257,7 @@ namespace LightSpace
             if (t.Kind == SpaceKind.Files) { files.Sync(s, onScreen); return; }
             bool can = !local && !s.Busy && !s.Stopping && t.Valid;
             commands.Enabled = keyboard.Enabled = overview.Enabled = appCheck.Enabled = appWindow.Enabled = point.Enabled = edit.Enabled = keep.Enabled = watch.Enabled = refresh.Enabled = progress.Enabled = interact.Enabled = startPage.Enabled = can;
+            verify.Enabled = can;
             prev.Enabled = can && t.Page > 1;
             next.Enabled = can && t.Page < t.PageCount;
             page.Set((t.Kind == SpaceKind.Reader ? "文章 " : t.Kind == SpaceKind.Browser ?
@@ -474,6 +484,32 @@ namespace LightSpace
             }
             catch(Exception ex){ if (!IsDisposed && task==t) host.Report(ex.Message,true); }
             finally {if (!IsDisposed && task==t) {local=false;host.Sync();}}
+        }
+
+        private void VerifyLocally()
+        {
+            var t=task;
+            if (local || t==null || t.LocalBrowser==null || !t.LocalBrowser.LocalVerification) return;
+            var owner=host.Controller;
+            if (owner.State().Space!=t) return;
+            local=true;
+            watch.Checked=false;
+            owner.Pause(true);
+            owner.Record("本人打开验证视图，助手已暂停");
+            try
+            {
+                using (var dialog=new VerificationDialog(owner,t)) dialog.ShowDialog(host);
+            }
+            finally
+            {
+                if (!IsDisposed && t==task)
+                {
+                    local=false;
+                    requested=-1;
+                    host.Report("请核对页面，确认后点击「恢复助手」。");
+                    host.Sync();
+                }
+            }
         }
 
         private async void Inspect()

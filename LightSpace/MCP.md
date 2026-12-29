@@ -8,6 +8,45 @@
 
 ## 从对话启动与追加授权
 
+后台浏览优先使用独立标准账户。需要跟随跨站链接时，助手可以提交以下申请。连接器不能指定代理。没有配置独立账户或 Firefox 时停止，不自动改用当前账户。
+
+```json
+{"mode":"browser","execution_mode":"independent","require_agent":true,"start_url":"https://example.org/","network_scope":"public_https","prepare":true,"purpose":"跟随链接查阅 IANA 对示例域名的说明并截一张图","permissions":["read","interact","view"],"one_frame":true,"duration_minutes":5}
+```
+
+请核对申请卡上的 Firefox、LightSpaceAgent、起始页、网络方式、操作和时长。若显示本机代理，批准即允许独立账户的本次浏览器使用所示代理。批准后检查实际身份为 `light_space_agent`、引擎为 `firefox`。独立账户不会继承你的浏览器登录状态。仅需要加载起始主机时省略 `network_scope`。
+
+本人要求用同账户 Edge 或 Chrome 访问明确站点时，连接器可同时提议浏览器和公开 HTTPS 起始页。例如以下请求会让轻境在本机显示启动选择，批准前不会访问目标站点。
+
+```json
+{"mode":"browser","execution_mode":"current_user","require_agent":false,"browser_engine":"edge","start_url":"https://www.baidu.com/","network_scope":"public_https","prepare":true,"purpose":"在百度搜索轻境并核对结果","permissions":["read","interact","view"],"one_frame":true,"duration_minutes":3}
+```
+
+同一张卡片列出浏览器、起始页、执行账户、网络方式、核对码、用途、时长和权限。用户点批准即启动，拒绝则不启动。同账户程序有当前用户的文件权限。批准后核对 `engine`、`executionMode`、`executionIdentity`、`network_scope`，再用 `list_pages` 核对起始页，用 `inspect_controls` 核对当前站点。
+
+- 单站任务省略 `network_scope`。状态中的 `sites` 表示选定主机，`site_and_verification` 表示另含百度验证资源，`offline` 表示离线页。
+- 需要搜索、加载外站资源或跟随跨站链接时，在独立 Firefox 或同账户 Edge、Chrome 新任务中明确申请 `network_scope="public_https"`。批准后可通过 HTTPS 标准端口访问其他公开域名。跨站权限不包含任意地址导航、操作日常浏览器或下载文件的权限。使用控件仍需相应权限。原连接释放全部授权或断开时，关闭跨站任务的转发器并结束浏览器。
+- 网络范围在启动时确定。单站任务升级为跨站需要新任务获批。读取、截图等权限仍可申请追加。旧连接器不支持新字段，不能把普通授权当成跨站授权。
+- 转发器校验域名、本机 DNS 结果和端口，拒绝 IP 字面量及识别出的内网地址。使用本机代理时，由代理最终解析和连接，轻境无法独立核验代理出口。仅批准可信代理。此功能不能替代系统网络隔离。
+
+### 百度搜索与本人验证
+
+独立 Firefox 暂不支持本人接管。检测到已知百度验证页而返回 `verification_unavailable` 时停止，说明原因，释放权限。不能自动切换到同账户模式，也不能代做验证。
+
+同账户快捷启动百度首页时，若未申请跨站，批准按钮会标明「含验证站点」。可点击说明查看七个附加 HTTPS 主机，批准即允许加载这些主机的资源和脚本，无需二次确认。附加主机不列为助手可选起始页。若只想授权原站，可使用手动设置。跨站申请直接在同一张卡片审批，不另行授权验证域名。本人接管只支持已识别的百度顶层验证页。
+
+搜索提交后先读取页面，确认标题和内容与任务一致，再请求单次截图。不要仅凭控件调用成功就报告已经搜索成功。
+
+- `verification_scope` 表示跳转到百度安全验证页，但本次没有启用本人验证。停止操作，不能改用其他工具绕过限制。
+- `verification_required` 表示需要本人操作。在任务画面点「本人验证」，助手会暂停。请在弹出的本机视图中手动完成验证，回到任务画面后点「恢复助手」。如果无法完成，请停止任务。该视图不会生成助手的截图或控件 ID。暂停不延长授权时间。
+- 助手等待原工作空间恢复，核对身份、权限和剩余时间，重新读取结果。不要重发搜索或代做验证。到期、撤销或断开立即停止。
+- `redirect_scope` 表示目标超出站点范围。网络或代理故障仍可能返回 `navigation`。本站点的验证流程可能发生变化，无法保证一定返回结果。
+
+轻境只建议已有的本机 HTTP 代理。优先检查进程的 HTTPS_PROXY，缺失时可从当前安装目录的 browser.local.txt 读取本机端口。可在能读取该变量的环境运行源码中的 Tools/SetBrowserHint.ps1，指定 -Directory 为轻境所在目录。工具只保留本机回环端口，不保存凭据、授权或查询内容。可选 -Browser 与 -Homepage 为旧连接器添加本地快捷入口。删除此文件即可移除提示。只对 127.0.0.1 的有效监听端口提供建议，不探测端口、不修改系统网络设置。监听不代表可信或一定能访问站点，请核对实际代理后批准。
+
+
+若同账户 Edge 或 Chrome 的起始站点解析为代理虚拟地址，轻境会拒绝直连。仅在信任本机 HTTP 代理时，在填写网址后勾选「本次使用本机 HTTP 代理」。端口留空沿用本机配置。若管理器没有继承代理，可填写本机实际监听的数字端口，仅连接 127.0.0.1。更换网页或浏览器需重新确认。此选项不保存，不接受 MCP 参数，不能绕过私网地址限制或 NO_PROXY 排除项。
+
 新版请求用 `mode` 指定任务类型，用 `execution_mode` 明确运行方式，并传入匹配的 `require_agent`。仅在本人明确选择同账户兼容时申请这种方式。收到拒绝、身份冲突、截图失败或操作结果不明时停止相应操作，不得换身份重试。
 
 | execution_mode | mode | require_agent | 谁决定目标 |
@@ -29,9 +68,9 @@
 ```
 
 
-- 用 `request_access` 发送目的、模式、所需权限和时长。未启动任务时传 `prepare=true`。命中本机应用库的 `app_name` 或核对过的 Firefox `start_url` 支持一次批准启动。没有匹配名称时由本人添加记录或手动选择程序。客户端没有任意路径、参数或枚举应用库的接口。只发送申请不启动目标。
+- 用 `request_access` 发送目的、模式、所需权限和时长。未启动任务时传 `prepare=true`。命中本机应用库的 `app_name` 或核对过的浏览器 `start_url` 支持一次批准启动。没有匹配名称时由本人添加记录或手动选择程序。客户端没有任意路径、参数或枚举应用库的接口。只发送申请不启动目标。
 - 在对话中列明核对码、权限、理由和时长，随后调用 `get_workspace_status` 并传入 `mode`、`wait_seconds=25`。如果仍为 `pending`，可在剩余时间内继续等待。用户批准后，核对返回的 `workspace_id`、实际权限与身份，再按原任务继续。每个申请有效期不超过 120 秒。连接断开或拒绝时不要重复索取。没有后台模型常驻进程。若对话运行已结束，需要用户在原对话继续。
-- 需要更多权限时在同一连接上再次调用 `request_access`。传入原 `workspace_id`、实际身份、原模式、用途、时长和包含已有项的**完整权限集合**，不要传 `prepare`、`app_name` 或 `start_url`。申请期间原权限暂挂。展示新码，再等待本人决定。批准后 `change=approved`，核对实际获准的权限，重新获取控件、选择项和画面。拒绝或等待超时返回 `change=declined` 或断开，原权限在未到期时恢复，停止依赖新增权限的工作。变更不能延长原授权和本机任务的截止时间。追加待审时，你可以点「撤销全部」。助手也可用原任务 ID 调用 `revoke_permission` 放弃 `all`，同时取消待审变更和原有权限。
+- 需要更多权限时在同一连接上再次调用 `request_access`。传入原 `workspace_id`、实际身份、原模式、用途、时长和包含已有项的**完整权限集合**，不要传 `prepare`、`app_name`、`browser_engine` 或 `start_url`。申请期间原权限暂挂。展示新码，再等待本人决定。批准后 `change=approved`，核对实际获准的权限，重新获取控件、选择项和画面。拒绝或等待超时返回 `change=declined` 或断开，原权限在未到期时恢复，停止依赖新增权限的工作。变更不能延长原授权和本机任务的截止时间。追加待审时，你可以点「撤销全部」。助手也可用原任务 ID 调用 `revoke_permission` 放弃 `all`，同时取消待审变更和原有权限。
 - 新任务模式 `window` 沿用原来的单窗截图接口。如需读取或操作本人已打开的窗口，请明确指定 `require_agent=false`，先由本人选择一扇窗口并开放控件。使用 `read` 调用 `inspect_controls`，另有 `interact` 才能填写及调用标准按钮。此模式不提供指针、按键、菜单或其他窗口清单。用户要求独立账户时不可改用此模式。
 - 初次只申请一帧时不开放控件。若后续确需读取，可对原连接和原任务提交 `read`，本人核对并批准后才会检查原窗口并开放控件。还要填写时再申请 `read` 与 `interact`。已消费的单帧不在现有权限中，除非确需再次取图，请勿重新申请 `view`。未消费的旧权限必须列入合计。批准后先重新获取标识。原窗口已失效、助手被撤销或本人明确拒绝时停止，不能另找替代目标。
 - 对部分 WinForms 单选项，控件名称可能来自同一容器内唯一的邻近标签。它只是位置提示。需要确认控件角色、选中状态和实际结果，遇到歧义停止。已批准的操作仍可能修改真实数据。
@@ -114,7 +153,9 @@ args = ['mcp']
 | `mode` | `browser` 后台浏览器、`application` 后台应用、`note` 便笺、`files` 文件、`window` 窗口观察、`reader` 静态资料、`lab` 实验室。必须与本机当前任务相符 |
 | `execution_mode` | 显式选择运行方式时按上表传参。其他任务类型不得携带此字段 |
 | `app_name` | 可选，限 application、prepare=true。要求 require_agent=true 或显式选择 current_user、require_agent=false。内置名称或用户保存的别名，最多 40 字，不接受路径或命令 |
-| `start_url` | 可选，限 browser、prepare=true、require_agent=true。单个 HTTPS 公开页面地址，不含凭据、查询或片段，标准端口。批准范围涉及同一主机的其他路径，使用独立 Firefox |
+| `start_url` | 仅 browser、prepare=true。独立 Firefox 传 require_agent=true。同账户必须同时指定 browser_engine。公开 HTTPS 页面地址，不含凭据、查询或片段，标准端口。批准范围涉及同一主机的其他路径 |
+| `browser_engine` | 仅同账户浏览器初次申请，取 edge 或 chrome，与 start_url 一同使用。MCP 不能指定代理地址或端口 |
+| `network_scope` | 可选，只有 public_https。限明确 execution_mode 且指定 start_url 的浏览器新任务。追加操作权限时不传，原网络范围保持不变 |
 | `workspace_id` | 仅申请变更。限原任务和原连接，需明确指定执行身份，不能搭配启动参数 |
 | `prepare` | 可选布尔值。为 true 时允许在未创建任务时申请，需指定模式和申请详情。省略时沿用先在本机创建任务的方式 |
 | `purpose` | 1 至 48 个 UTF-16 码元的单行说明。仅作展示，不写入操作记录，不应包含隐私。以本机显示的范围和勾选项为准 |

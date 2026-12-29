@@ -193,7 +193,7 @@ def smoke(root, engine, isolated=False, candidate=None):
             return
 
         if engine == "grant":
-            check({"app_name", "workspace_id", "start_url", "execution_mode"}.issubset(props)
+            check({"app_name", "workspace_id", "start_url", "execution_mode", "browser_engine", "network_scope"}.issubset(props)
                   and "wait_seconds" in tools["get_workspace_status"]["inputSchema"]["properties"], "Missing consent tools")
             scope = dict(mode="application", require_agent=True)
             pending = call("request_access", dict(**scope, app_name="便笺排版实验", prepare=True,

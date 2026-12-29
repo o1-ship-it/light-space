@@ -17,6 +17,8 @@ namespace LightSpace
     {
         private readonly IPEndPoint upstream;
         private readonly HashSet<string> hosts;
+        private readonly HashSet<string> tunnelHosts;
+        internal readonly bool PublicHttps;
         private readonly object gate = new object();
         private readonly List<TcpClient> sockets = new List<TcpClient>();
         private readonly TcpListener listener;
@@ -27,13 +29,20 @@ namespace LightSpace
         internal readonly Uri[] Sites;
         internal bool Valid { get { return !stopped && !server.IsCompleted; } }
 
-        internal SiteRoute(string[] pages, IPEndPoint approved)
+        internal SiteRoute(string[] pages, IPEndPoint approved, bool verification = false, bool publicHttps = false)
         {
             if (pages == null || pages.Length > 8 || approved != null &&
                 (pages.Length == 0 || approved.Port <= 0 || !approved.Address.Equals(IPAddress.Loopback) &&
                 !approved.Address.Equals(IPAddress.IPv6Loopback))) throw new LiveFailure("scope");
             Sites = Array.ConvertAll(pages, BrowserTask.Validate);
+            PublicHttps = publicHttps;
+            if (publicHttps && (Sites.Length!=1 || !PublicName(Sites[0].IdnHost))) throw new LiveFailure("scope");
             hosts = new HashSet<string>(Sites.Select(site => site.IdnHost), StringComparer.OrdinalIgnoreCase);
+            // Supplemental TLS tunnels never become readable pages or selectable start URLs.
+            tunnelHosts = new HashSet<string>(hosts, StringComparer.OrdinalIgnoreCase);
+            if (verification)
+                foreach (string url in VerificationScope.Endpoints(pages))
+                    tunnelHosts.Add(BrowserTask.Validate(url).IdnHost);
             upstream = approved;
             listener = new TcpListener(IPAddress.Loopback, 0) { ExclusiveAddressUse = true };
             try
@@ -52,20 +61,41 @@ namespace LightSpace
             owned = owns;
         }
 
+        // DNS names only. Check resolved IPs on every connection as well.
+        internal static bool PublicName(string host)
+        {
+            if (String.IsNullOrEmpty(host) || host.Length>253 || !host.Contains(".") ||
+                host.Any(c => c>127 || !Char.IsLetterOrDigit(c) && c!='.' && c!='-')) return false;
+            var labels=host.Split('.');
+            if (labels.Any(s=>s.Length<1 || s.Length>63 || s[0]=='-' || s[s.Length-1]=='-') ||
+                !Char.IsLetter(labels.Last()[0])) return false;
+            try
+            {
+                var uri=BrowserTask.Validate("https://"+host+"/");
+                return String.Equals(uri.IdnHost,host,StringComparison.OrdinalIgnoreCase);
+            }
+            catch (ArgumentException) { return false; }
+        }
+
         internal bool Permitted(string value)
         {
             if (String.IsNullOrEmpty(value) || stopped) return false;
-            try { return hosts.Contains(BrowserTask.Validate(value).IdnHost); }
+            try
+            {
+                var host=BrowserTask.Validate(value).IdnHost;
+                return PublicHttps ? PublicName(host) : hosts.Contains(host);
+            }
             catch (ArgumentException) { return false; }
         }
 
         internal bool AllowedTarget(string firstLine, out string site)
         {
             site = null;
-            if (firstLine == null || !firstLine.StartsWith("CONNECT ", StringComparison.Ordinal) ||
+            if (stopped || firstLine == null || !firstLine.StartsWith("CONNECT ", StringComparison.Ordinal) ||
                 !firstLine.EndsWith(":443 HTTP/1.1", StringComparison.Ordinal) || firstLine.Length < 25) return false;
             var host = firstLine.Substring(8, firstLine.Length - 8 - ":443 HTTP/1.1".Length);
-            if (!hosts.Contains(host) || host.Any(c => c > 127 || !Char.IsLetterOrDigit(c) && c != '.' && c != '-')) return false;
+            if (PublicHttps ? !PublicName(host) : !tunnelHosts.Contains(host) ||
+                host.Any(c => c > 127 || !Char.IsLetterOrDigit(c) && c != '.' && c != '-')) return false;
             site = host;
             return true;
         }
@@ -125,12 +155,36 @@ namespace LightSpace
             return stream.WriteAsync(bytes, 0, bytes.Length);
         }
 
+        // Report only an actual denial for the chosen host. No speculative DNS
+        // on typing, automatic proxy selection, or fallback to another route.
+        private readonly HashSet<string> syntheticDenied = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        internal void BeginVisit(string host)
+        {
+            lock (gate) syntheticDenied.Remove(host);
+        }
+
+        internal bool NeedsProxy(string host)
+        {
+            lock (gate) return syntheticDenied.Contains(host);
+        }
+
+        internal void CheckAddresses(string domain, IPAddress[] addresses)
+        {
+            if (addresses.Length==0 || addresses.Any(ip=>!BrowserTask.PublicAddress(ip) && !BrowserTask.SyntheticRoute(ip)))
+                throw new LiveFailure("scope");
+            if (upstream==null && addresses.Any(BrowserTask.SyntheticRoute))
+            {
+                lock (gate) if (hosts.Contains(domain)) syntheticDenied.Add(domain);
+                throw new LiveFailure("proxy_required");
+            }
+        }
+
         private async Task<TcpClient> Connect(string domain)
         {
             var addresses = await Dns.GetHostAddressesAsync(domain).ConfigureAwait(false);
             // Only a human-approved upstream may handle synthetic proxy DNS results.
-            if (addresses.Length == 0 || addresses.Any(ip => !BrowserTask.PublicAddress(ip) &&
-                (upstream == null || !BrowserTask.SyntheticRoute(ip)))) throw new LiveFailure("scope");
+            CheckAddresses(domain,addresses);
             var routes = upstream == null ? addresses.OrderBy(ip => ip.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
                 .Take(4).Select(ip => new IPEndPoint(ip, 443)).ToArray() : new[] { upstream };
             foreach (var endpoint in routes)
@@ -195,6 +249,7 @@ namespace LightSpace
 
         public void Dispose()
         {
+            if (stopped) return;
             stopped = true;
             listener.Stop();
             lock (gate)
