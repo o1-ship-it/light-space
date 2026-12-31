@@ -17,7 +17,7 @@ namespace LightSpace
         private readonly ComboBox minutes;
         private readonly Label headline, code, scope, caution, guide, demoTitle, feedback;
         private readonly ActionButton apply, revoke, withdraw, connect, read, shot, mutate, inspect, instructions;
-        private readonly CheckBox view, once, text, change, stop, interact, keyboard, menu;
+        private readonly CheckBox view, once, text, change, stop, interact, keyboard, menu, press;
         private readonly ToolTip hints = new ToolTip { AutoPopDelay = 15000 };
         private Workspace task;
         private string boundCode, demoCode;
@@ -25,6 +25,7 @@ namespace LightSpace
         private bool granted, limited, working;
         internal bool Working { get { return working; } }
         private Rights boundRights;
+        private bool showPress;
         private Client assistant;
         private Answer answer;
         private bool hasRequest, singleRequired, changing;
@@ -54,7 +55,9 @@ namespace LightSpace
             change = Ui.Check(grant, "更新便笺");
             keyboard=Ui.Check(grant,"后台按键");
             menu=Ui.Check(grant,"菜单命令");
-            hints.SetToolTip(menu,"允许读取和调用当前窗口可用的标准菜单命令，可能修改文件或提交数据。");
+            press=Ui.Check(grant,"无图按下");
+            hints.SetToolTip(press,"仅限独立账户。按控件的身份和位置按下 Qt 复选框（含设置项），不要求截图。可能更改程序状态。");
+            hints.SetToolTip(menu,"允许读取和调用当前窗口的标准菜单或已启用的 Qt 菜单，可能改动文件或提交数据。");
             hints.SetToolTip(keyboard,"仅限本次应用中列出的按键和文本选区。允许修改内容、触发命令，不使用系统键盘或剪贴板。");
             interact = Ui.Check(grant, "填写和调用控件");
             hints.SetToolTip(interact, "允许助手填写内容、调用按钮和链接，可能提交真实数据。撤销读取时会同时撤销操作。");
@@ -94,8 +97,8 @@ namespace LightSpace
         private void RequirePointerScope()
         {
             if (task == null || task.Kind != SpaceKind.Application) return;
-            if (!view.Checked || once.Checked || !text.Checked || !interact.Checked) change.Checked = false;
-            if (!text.Checked || !interact.Checked) keyboard.Checked=menu.Checked=false;
+            if (!text.Checked || !task.PythonProject && (!view.Checked || once.Checked || !interact.Checked)) change.Checked = false;
+            if (!text.Checked || !interact.Checked) keyboard.Checked=menu.Checked=press.Checked=false;
         }
 
         internal void Bind(Workspace value)
@@ -121,10 +124,10 @@ namespace LightSpace
                 interact.Text = value.Lab == null ? "填写和调用控件" : "提交程序待审";
                 hints.SetToolTip(interact, value.Lab == null ? "允许填写内容、调用按钮和链接，可能提交真实数据。" :
                     "每次都要由你审阅源代码和标准输入后批准。网络没有隔离。");
-                text.Text = value.Lab != null ? "读材料和运行结果" : value.Kind==SpaceKind.Window ? "读本窗控件" : value.Kind == SpaceKind.Application ? "读窗口和控件" : value.IsLive ? "读文字和控件" : value.Kind == SpaceKind.Files ? "读文件和清单" : value.Kind == SpaceKind.Note ? "读取便笺" : "读正文和清单";
-                hints.SetToolTip(text, value.Kind == SpaceKind.Application ? "允许查看本次应用及子进程的窗口标题、切换观察窗口、读取文本和控件。" : "");
-                hints.SetToolTip(change,value.Kind == SpaceKind.Application ? "允许单击、右键、双击、移动、同窗拖动和滚轮。需要多次取图、读取和操作控件。" : "");
-                change.Text = value.Lab != null ? "生成暂存报告" : value.Kind == SpaceKind.Application ? "指针操作" : value.IsLive ? "切换站点和滚动" : value.Kind == SpaceKind.Files ? "新建暂存结果" : value.Kind == SpaceKind.Note ? "更新便笺" : "切换资料和滚动";
+                text.Text = value.PythonProject ? "读文档和运行结果" : value.Lab != null ? "读材料和运行结果" : value.Kind==SpaceKind.Window ? "读本窗控件" : value.Kind == SpaceKind.Application ? "读窗口和控件" : value.IsLive ? "读文字和控件" : value.Kind == SpaceKind.Files ? "读文件和清单" : value.Kind == SpaceKind.Note ? "读取便笺" : "读正文和清单";
+                hints.SetToolTip(text, value.PythonProject ? "可查看两份临时文档、可用操作和本次运行结果。" : value.Kind == SpaceKind.Application ? "允许查看本次应用及子进程的窗口标题、切换观察窗口、读取文本和控件。" : "");
+                hints.SetToolTip(change,value.PythonProject ? "仅允许提交两份已保存文件。每次运行仍要另审，网络没有隔离。" : value.Kind == SpaceKind.Application ? "允许单击、右键、双击、移动、同窗拖动和滚轮。需要多次取图、读取和操作控件。" : "");
+                change.Text = value.PythonProject ? "提交程序待审" : value.Lab != null ? "生成暂存报告" : value.Kind == SpaceKind.Application ? "指针操作" : value.IsLive ? "切换站点和滚动" : value.Kind == SpaceKind.Files ? "新建暂存结果" : value.Kind == SpaceKind.Note ? "更新便笺" : "切换资料和滚动";
                 read.Text = value.IsLive ? "试读控件" : value.Kind == SpaceKind.Files ? "读首份文件" : value.Kind == SpaceKind.Note ? "试读便笺" : "试读正文";
                 mutate.Text = value.Kind == SpaceKind.Files ? "试建结果" : value.Kind == SpaceKind.Note ? "试改便笺" : "打开第 2 篇";
             }
@@ -168,10 +171,12 @@ namespace LightSpace
                 once.Place(gap+slot,row,slot,28);
                 text.Place(gap+2*slot,row,slot,28);
                 interact.Place(gap+3*slot,row,slot,28);
+                if (showPress) slot=(w-2*gap)/5;
                 change.Place(gap,row+32,slot,28);
                 keyboard.Place(gap+slot,row+32,slot,28);
                 menu.Place(gap+2*slot,row+32,slot,28);
-                stop.Place(gap+3*slot,row+32,slot,28);
+                press.Place(gap+3*slot,row+32,slot,28);
+                stop.Place(gap+(showPress?4:3)*slot,row+32,slot,28);
             }
             int bottom = mid - pad - 37;
             caution.Place(gap, bottom - 6, w - 2 * gap - 238, 49);
@@ -200,6 +205,9 @@ namespace LightSpace
             bool pending = task != null && s.Code != null;
             var request = s.Request;
             bool pushed = pending && request != null;
+            bool project = task != null && task.PythonProject;
+            Rights act = task != null && task.Lab != null ? Rights.Execute : Rights.Interact;
+            Rights modify = project ? Rights.Execute : Rights.Write | Rights.Navigate | Rights.Pointer;
             proposal.Visible = pushed;
             demo.Visible = !pushed;
             if (s.LocalId != boundConnection || s.Code != boundCode || s.Approved != granted || s.Rights != boundRights || s.OneFrame != limited)
@@ -218,15 +226,16 @@ namespace LightSpace
                 Rights allowed = pushed ? request.Requested : task == null ? Rights.None : task.Available;
                 view.Enabled = (allowed & Rights.View) != 0;
                 text.Enabled = (allowed & Rights.Read) != 0;
-                change.Enabled = (allowed & (Rights.Write | Rights.Navigate | Rights.Pointer)) != 0;
-                interact.Enabled = (allowed & (Rights.Interact | Rights.Execute)) != 0;
+                change.Enabled = (allowed & modify) != 0;
+                interact.Enabled = (allowed & act) != 0;
                 stop.Enabled = (allowed & Rights.Stop) != 0;
                 text.Checked = (r & Rights.Read) != 0;
-                interact.Checked = (r & (Rights.Interact | Rights.Execute)) != 0;
-                change.Checked = (r & (Rights.Write | Rights.Navigate | Rights.Pointer)) != 0;
+                interact.Checked = (r & act) != 0;
+                change.Checked = (r & modify) != 0;
                 stop.Checked = (r & Rights.Stop) != 0;
                 keyboard.Checked=(r & Rights.Keyboard)!=0;
                 menu.Checked=(r & Rights.Menu)!=0;
+                press.Checked=(r & Rights.Press)!=0;
                 if (pushed)
                 {
                     purpose.Set("助手说明    " + request.Purpose);
@@ -251,6 +260,11 @@ namespace LightSpace
             once.Enabled = view.Checked && !singleRequired;
             bool allowKeyboard=pushed && (request.Requested & task.Available & Rights.Keyboard)!=0;
             bool allowMenu=pushed && (request.Requested & task.Available & Rights.Menu)!=0;
+            bool allowPress=pushed && (request.Requested & task.Available & Rights.Press)!=0;
+            if (showPress!=allowPress) { showPress=allowPress; Arrange(); }
+            press.Visible=allowPress;
+            press.Enabled=allowPress && text.Checked && interact.Checked;
+            if (!press.Enabled) press.Checked=false;
             keyboard.Visible=allowKeyboard;
             menu.Visible=allowMenu;
             menu.Enabled=allowMenu && text.Checked && interact.Checked;
@@ -259,7 +273,8 @@ namespace LightSpace
             if (!keyboard.Enabled) keyboard.Checked=false;
             if (task != null && task.Kind == SpaceKind.Application)
             {
-                change.Enabled = pushed && (request.Requested & Rights.Pointer) != 0 &&
+                change.Enabled = project ? pushed && (request.Requested & Rights.Execute)!=0 && text.Checked &&
+                    (s.Changing || (s.Rights & Rights.Execute)!=0) : pushed && (request.Requested & Rights.Pointer) != 0 &&
                     view.Checked && !once.Checked && text.Checked && interact.Checked;
                 if (!change.Enabled) change.Checked = false;
             }
@@ -274,7 +289,10 @@ namespace LightSpace
             headline.Set(!pending ? "还没有连接助手" : s.Changing ? "追加权限    ·    "+s.PairSeconds+" 秒" : s.Approved ? "已批准本次连接" : "请核对连接码    ·    " + s.PairSeconds + " 秒");
             code.Set(s.Code ?? "");
             bool windowChange = s.Changing && task != null && task.Kind == SpaceKind.Window && text.Checked;
-            caution.Set(windowChange ? (interact.Checked ?
+            caution.Set(project && change.Checked ? "仅提交已保存的两份文件。运行须另审，网络未隔离。" : allowPress && press.Checked ? (s.Changing ? "拒绝追加后恢复原权限。" : "")+
+                "无图按下含 Qt 设置项。"+(menu.Checked || keyboard.Checked || change.Checked ?
+                    "组合操作可修改或提交数据。" : "可改变程序状态。") :
+                windowChange ? (interact.Checked ?
                 "当前账户操作原窗口，可能保存或提交。拒绝保留原权限。" :
                 "当前账户读取原窗口控件，可能含未显示全文。拒绝保留原权限。") :
                 s.Changing ? "原授权暂挂。拒绝新增将恢复原权限，批准后也不延长原截止时间。" :
@@ -298,9 +316,9 @@ namespace LightSpace
             Rights offered = !pending ? Rights.None : s.Changing ? task.Requestable & request.Requested : task.Available;
             text.Visible = pending && (offered & Rights.Read) != 0;
             change.Visible = pending && ((task.Available & (Rights.Write | Rights.Navigate)) != 0 ||
-                pushed && (task.Available & Rights.Pointer) != 0);
-            interact.Visible = pending && (offered & (Rights.Interact | Rights.Execute)) != 0;
-            interact.Enabled = pending && text.Checked && (!pushed || (request.Requested & (Rights.Interact | Rights.Execute)) != 0);
+                pushed && ((task.Available & Rights.Pointer) != 0 || project && (request.Requested & Rights.Execute)!=0));
+            interact.Visible = pending && (offered & act) != 0;
+            interact.Enabled = pending && text.Checked && (!pushed || (request.Requested & act) != 0);
             apply.Enabled = !s.Stopping && !s.Busy && (!pushed || s.PairSeconds > 0);
             apply.Set(windowChange ? (interact.Checked ? "批准操作" : "批准读取") : s.Changing ? "批准变更" : s.Approved ? "更新授权" : "批准授权");
             withdraw.Visible = pending && s.Changing;
@@ -317,8 +335,8 @@ namespace LightSpace
             else if (answer == null) feedback.Set("选择一项操作试试。未授权的请求会被拒绝。");
             else feedback.Set(answer.Summary);
             feedback.ForeColor = answer != null && answer.Denied ? Ui.Red : Ui.Deep;
-            connect.Visible = !ours && (task == null || task.Lab == null);
-            connect.Enabled = ready && !working && task != null && task.Lab == null && !pending && !s.Stopping;
+            connect.Visible = !ours && (task == null || task.Programs == null);
+            connect.Enabled = ready && !working && task != null && task.Programs == null && !pending && !s.Stopping;
             inspect.Visible = ours && s.Approved;
             inspect.Enabled = !working && answer != null;
             read.Visible = ours && s.Approved && task.Kind!=SpaceKind.Window && (task.Available & Rights.Read) != 0;
@@ -334,9 +352,10 @@ namespace LightSpace
             Rights requested = Rights.None;
             if (view.Checked) requested |= Rights.View;
             if (text.Checked) requested |= Rights.Read;
+            if (press.Checked && press.Enabled) requested |= Rights.Press;
             if (menu.Checked && menu.Enabled) requested |= Rights.Menu;
             if (keyboard.Checked && keyboard.Enabled) requested |= Rights.Keyboard;
-            if (change.Checked) requested |= task.Kind == SpaceKind.Application ? Rights.Pointer : task.Kind == SpaceKind.Reader || task.Kind == SpaceKind.Browser ? Rights.Navigate : Rights.Write;
+            if (change.Checked && change.Enabled) requested |= task.PythonProject ? Rights.Execute : task.Kind == SpaceKind.Application ? Rights.Pointer : task.Kind == SpaceKind.Reader || task.Kind == SpaceKind.Browser ? Rights.Navigate : Rights.Write;
             if (interact.Checked && text.Checked) requested |= task.Lab != null ? Rights.Execute : Rights.Interact;
             if (stop.Checked) requested |= Rights.Stop;
             try
@@ -370,6 +389,7 @@ namespace LightSpace
 
         private void EndConnection()
         {
+            bool active=host.Controller.State().Busy;
             string reason;
             if (!host.Controller.RevokeConnection(boundConnection,out reason))
             {
@@ -378,7 +398,8 @@ namespace LightSpace
             }
             ResetDemo();
             host.Report(reason=="expired" ? "申请或授权已到期。" :
-                reason=="revoked" ? "已收回助手权限。你的本地任务仍可继续。" : "已拒绝连接。");
+                reason=="revoked" ? (active ? "权限已收回。已发送的操作可能生效，请先核对结果。" :
+                    "已收回助手权限。你的本地任务仍可继续。") : "已拒绝连接。");
         }
 
         internal async Task Ask()

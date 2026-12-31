@@ -18,7 +18,7 @@ namespace LightSpace
             internal IntPtr Window, Handle;
             internal int Style, Id, Start, End;
             internal Rect Bounds;
-            internal string Class, Role, Content;
+            internal string Class, Role, Content, WidgetKey, DocumentTitle;
             internal string[] Keys;
             internal readonly Stopwatch Age=Stopwatch.StartNew();
         }
@@ -95,13 +95,13 @@ namespace LightSpace
 
         private void RecheckKey(KeyTarget t)
         {
-            if (!StableKeyTarget(t)) throw new LiveFailure("key_target");
+            if (!SameWindowTitle(t.DocumentTitle) || !StableKeyTarget(t)) throw new LiveFailure("key_target");
             string current;
             int a,b;
             if (t.Role=="text" ? !EditSnapshot(t.Handle,t.Style,out current,out a,out b) ||
                 current!=t.Content || a!=t.Start || b!=t.End : !AcceptNavigation(t.Handle,t.Class))
                 throw new LiveFailure("key_target");
-            if (!StableKeyTarget(t)) throw new LiveFailure("key_target");
+            if (!SameWindowTitle(t.DocumentTitle) || !StableKeyTarget(t)) throw new LiveFailure("key_target");
         }
 
         internal Map[] ListKeyTargets()
@@ -112,6 +112,8 @@ namespace LightSpace
             keyTargets.Clear();
             Rect origin;
             if (!FrameBounds(out origin)) throw new LiveFailure("frame_bounds");
+            if (application.QtWidgets) return WidgetKeyTargets(origin);
+            string title=SelectionTitle(window);
             var results=new List<Map>();
             var watch=Stopwatch.StartNew();
             string label="";
@@ -126,7 +128,7 @@ namespace LightSpace
                     string caption=label;
                     label="";
                     if (type.Length==0 || !IsWindowEnabled(h)) return true;
-                    var t=new KeyTarget { Window=window, Handle=h, Class=type,
+                    var t=new KeyTarget { Window=window, Handle=h, Class=type, DocumentTitle=title,
                         Style=GetWindowLong(h,-16), Id=GetDlgCtrlID(h) };
                     if (!GetWindowRect(h,out t.Bounds) || t.Bounds.Right<=t.Bounds.Left ||
                         t.Bounds.Bottom<=t.Bounds.Top) return true;
@@ -160,6 +162,7 @@ namespace LightSpace
                 return true;
             },IntPtr.Zero);
             Check();
+            if (!SameWindowTitle(title)) { keyTargets.Clear(); throw new LiveFailure("key_target"); }
             return results.ToArray();
         }
 
@@ -257,7 +260,7 @@ namespace LightSpace
             Confirm();
             RecheckKey(t);
             Confirm();
-            if (!StableKeyTarget(t)) throw new LiveFailure("key_target");
+            RecheckKey(t);
             IntPtr result;
             if ((a!=t.Start || b!=t.End) && SendMessageTimeout(t.Handle,0xb1,
                 new IntPtr(backwards ? b : a),new IntPtr(backwards ? a : b),0x23,500,out result)==IntPtr.Zero)
@@ -273,7 +276,8 @@ namespace LightSpace
                     // broker checked authorization. Do not replace new text.
                     VerifyEdit(t,s,a,b);
                     ConfirmNextStep();
-                    if (!StableKeyTarget(t)) throw new LiveFailure("result");
+                    if (!SameWindowTitle(t.DocumentTitle)) throw new LiveFailure("result");
+                    VerifyEdit(t,s,a,b);
                 }
                 if (SendMessageTimeout(t.Handle,0xc2,new IntPtr(1),replacement,0x23,750,out result)==IntPtr.Zero)
                     throw new LiveFailure("result");
@@ -301,6 +305,7 @@ namespace LightSpace
             Disarm();
             controls.Clear();
             if (Array.IndexOf(t.Keys,key)<0) throw new LiveFailure("key");
+            if (t.WidgetKey!=null) return ApplyWidgetKey(t,key,value);
             RecheckKey(t);
             if (t.Role=="text")
             {
@@ -311,7 +316,7 @@ namespace LightSpace
             if (!Navigation.TryGetValue(key,out vk)) throw new LiveFailure("key");
             int flags=1 | ((int)(ScanCode((uint)vk,0)&255)<<16) | (vk>=33 && vk<=40 ? 0x01000000 : 0);
             Confirm();
-            if (!StableKeyTarget(t)) throw new LiveFailure("key_target");
+            if (!SameWindowTitle(t.DocumentTitle) || !StableKeyTarget(t)) throw new LiveFailure("key_target");
             IntPtr ignored;
             bool up=false;
             try

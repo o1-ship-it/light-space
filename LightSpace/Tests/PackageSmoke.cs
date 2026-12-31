@@ -87,7 +87,7 @@ namespace LightSpace
                 using (var client = new Client())
                 {
                     var tools = (object[])client.Call("tools/list", new { })["tools"];
-                    Check(tools.Length == 34, "Packaged MCP catalog mismatch");
+                    Check(tools.Length == 35, "Packaged MCP catalog mismatch");
                     Func<string,Map> schema=toolKey=>(Map)((Map)tools.Cast<Map>().Single(tool =>
                         Equals(tool["name"],toolKey))["inputSchema"])["properties"];
                     Check(Equals(((Map)schema("capture_app_overview")["offset"])["maximum"],31) &&
@@ -99,10 +99,19 @@ namespace LightSpace
                     var access = tools.Cast<Map>().Single(tool => Equals(tool["name"], "request_access"));
                     var fields = (Map)((Map)access["inputSchema"])["properties"];
                     Check(fields.Count == 13 && fields.ContainsKey("network_scope") && fields.ContainsKey("browser_engine") && fields.ContainsKey("execution_mode") && fields.ContainsKey("workspace_id") && fields.ContainsKey("start_url") && fields.ContainsKey("app_name") && fields.ContainsKey("prepare") && fields.ContainsKey("require_agent"), "Packaged account constraint missing");
+                    Check(Equals(((Map)schema("capture_workspace")["canvas_only"])["type"],"boolean") &&
+                        Equals(((Map)schema("submit_program")["saved"])["type"],"boolean") &&
+                        ((object[])((Map)fields["browser_engine"])["enum"]).Contains("firefox_windowed"),
+                        "Packaged drawing, saved-program or windowed browser options missing");
+                    var press=schema("press_app_control");
+                    Check(press.Count==2 && press.ContainsKey("workspace_id") && press.ContainsKey("control_id") &&
+                        ((object[])((Map)fields["browser_engine"])["enum"]).Contains("chromium_shell") &&
+                        ((object[])((Map)((Map)fields["permissions"])["items"])["enum"]).Contains("press"),
+                        "Packaged optional engine or control permission missing");
                     var ask = client.Raw("request_access", new { });
                     Check(Equals(Wire.Field(ask, "isError"), true) &&
                         ((string)((Map)((object[])ask["content"])[0])["text"]).StartsWith("no_task "), "Expected idle manager to reject task access");
-                    Console.WriteLine("PASS production manager + connector in extracted package, 34 tools, no implicit access");
+                    Console.WriteLine("PASS production manager + connector in extracted package, 35 tools, no implicit access");
                     Console.WriteLine("Production idle WS {0:F1} MiB / private {1:F1} MiB", proc.WorkingSet64 / 1048576d, proc.PrivateMemorySize64 / 1048576d);
                 }
                 Check(FindForm(desktop, child.Id) == form && PostMessage(form, 16, IntPtr.Zero, IntPtr.Zero), "No manager to close");

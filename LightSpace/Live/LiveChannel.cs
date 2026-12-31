@@ -11,7 +11,7 @@ namespace LightSpace
     // selector, command line or executable can be supplied by the MCP client.
     internal static class LiveServer
     {
-        internal static void Firefox(Stream pipe, Map request, string desktop)
+        internal static void IndependentBrowser(Stream pipe, Map request, string desktop)
         {
             WebSurface web;
             try
@@ -29,7 +29,7 @@ namespace LightSpace
                 var pages = Array.ConvertAll(AgentProtocol.Items(request["pages"], 8), item => AgentProtocol.Text(item, 2048));
                 var endpoint = proxy ? new IPEndPoint(AgentProtocol.Flag(request["ipv6"]) ?
                     IPAddress.IPv6Loopback : IPAddress.Loopback, AgentProtocol.Number(request["loopbackPort"], 1, 65535)) : null;
-                web = new WebSurface("firefox", desktop, pages, endpoint, CancellationToken.None, false, cross);
+                web = new WebSurface((string)request["op"], desktop, pages, endpoint, CancellationToken.None, false, cross);
             }
             catch (Exception error) { Fail(pipe, error, "launch"); return; }
             using (web) Serve(pipe, web);
@@ -53,14 +53,18 @@ namespace LightSpace
             if (!Equals(id,ack["ready"]) || !Equals(true,ack["allow"])) throw new LiveFailure("expired");
         }
 
-        internal static Map Reply(Stream pipe,Func<bool> authorize)
+        internal static Map Reply(Stream pipe,Func<bool> authorize,bool overview=false,bool gesture=false)
         {
             var result=Wire.Decode(Wire.Read(pipe,Wire.MaxReply));
             // One action can have several effects (e.g. eight drag segments).
             // Do not cache an affirmative reply, and never allow an unbounded exchange.
             for(int step=0;result.ContainsKey("ready");step++)
             {
-                if (step>=12 || authorize==null) throw new InvalidDataException();
+                // An overview covers at most 32 windows with at most four
+                // print attempts each. A native drag can need four render
+                // checks, a down, eight moves and a final drop confirmation.
+                // A Qt drag performs two one-shot comparisons plus ten checks.
+                if (step>=(overview ? 32*4 : gesture ? 14 : 12) || authorize==null) throw new InvalidDataException();
                 AgentProtocol.Keys(result,"ready");
                 string id=AgentProtocol.Text(result["ready"],32);
                 AgentProtocol.Check(LiveCommon.IsId(id));
@@ -80,12 +84,15 @@ namespace LightSpace
             return result;
         }
 
-        internal static void Serve(Stream pipe, ILiveSurface surface)
+        internal static void Serve(Stream pipe, ILiveSurface surface, CodeDocument editor=null)
         {
             var app=surface as NativeSurface;
             var browser=surface as WebSurface;
             if (app!=null) app.Confirm=()=>BeforeDispatch(pipe);
-            Wire.Write(pipe, Wire.Encode(new { ok = true }), Wire.MaxReply);
+            bool project=editor!=null && editor.Project!=null;
+            if (project && app==null) throw new LiveFailure("scope");
+            if (project) Wire.Write(pipe, Wire.Encode(new { ok=true, pythonProject=true }), Wire.MaxReply);
+            else Wire.Write(pipe, Wire.Encode(new { ok = true }), Wire.MaxReply);
             int finishing = 0;
             using (var poll = new Timer(delegate
             {
@@ -111,12 +118,29 @@ namespace LightSpace
                             return;
                         }
                         var reply = new Map { { "ok", true } };
+                        if (editor!=null && name!="inspect" && name!="invoke" && name!="set_text" &&
+                            name!="frame" && name!="app_windows" && !(project && name=="project_snapshot"))
+                        {
+                            editor.Invalidate();
+                            throw new LiveFailure("unsupported");
+                        }
                         switch (name)
                         {
+                            case "project_snapshot":
+                                AgentProtocol.Keys(request, "op");
+                                if (!project) throw new LiveFailure("unsupported");
+                                editor.Invalidate();
+                                app.CheckEditor();
+                                BeforeDispatch(pipe);
+                                reply["project"] = editor.Project.Snapshot(app, delegate { BeforeDispatch(pipe); });
+                                break;
                             case "app_windows":
                                 AgentProtocol.Keys(request, "op");
-                                if (!(surface is NativeSurface)) throw new LiveFailure("unsupported");
-                                reply["windows"] = ((NativeSurface)surface).ListAppWindows();
+                                if (app==null) throw new LiveFailure("unsupported");
+                                string caption=project ? app.CheckEditor() : null;
+                                var windows=app.ListAppWindows();
+                                if (project) CodeProject.CheckWindow(windows,caption);
+                                reply["windows"]=windows;
                                 break;
                             case "select_app_window":
                                 AgentProtocol.Keys(request, "op", "window_id");
@@ -125,25 +149,38 @@ namespace LightSpace
                                 break;
                             case "inspect":
                                 AgentProtocol.Keys(request, "op", "offset");
-                                reply.Add("page", surface.Inspect(AgentProtocol.Number(request["offset"], 0, 500000)));
+                                int offset=AgentProtocol.Number(request["offset"],0,500000);
+                                if (editor!=null) app.CheckEditor();
+                                reply.Add("page",editor==null ? surface.Inspect(offset) : editor.Inspect(offset));
                                 break;
+                            case "press":
                             case "invoke":
                             case "set_text":
                                 AgentProtocol.Keys(request, "op", "id", "value");
                                 string id = AgentProtocol.Text(request["id"], 32), value = AgentProtocol.Text(request["value"], LiveCommon.MaxValue);
                                 AgentProtocol.Check(LiveCommon.IsId(id) && (name == "set_text" || value == ""));
                                 LiveCommon.CheckText(value);
+                                if (name=="press" && app==null) throw new LiveFailure("unsupported");
                                 if (browser!=null)
                                     browser.Act(id,name,value,delegate { BeforeDispatch(pipe); return true; });
+                                else if (editor!=null)
+                                {
+                                    app.CheckEditor();
+                                    editor.Act(id,name,value,app);
+                                }
                                 else surface.Act(id,name,value);
                                 break;
                             case "open":
                                 AgentProtocol.Keys(request, "op", "index");
-                                surface.Open(AgentProtocol.Number(request["index"], 0, 7));
+                                if (browser==null) throw new LiveFailure("unsupported");
+                                browser.Open(AgentProtocol.Number(request["index"],0,7),
+                                    delegate { BeforeDispatch(pipe); return true; });
                                 break;
                             case "scroll":
                                 AgentProtocol.Keys(request, "op", "percent");
-                                reply.Add("position", surface.Scroll(AgentProtocol.Number(request["percent"], 0, 100)));
+                                if (browser==null) throw new LiveFailure("unsupported");
+                                reply.Add("position", browser.Scroll(AgentProtocol.Number(request["percent"],0,100),
+                                    delegate { BeforeDispatch(pipe); return true; }));
                                 break;
                             case "menu_list":
                                 AgentProtocol.Keys(request,"op");
@@ -174,7 +211,7 @@ namespace LightSpace
                                 AgentProtocol.Keys(request,"op","layout","offset");
                                 if (app==null) throw new LiveFailure("unsupported");
                                 app.Overview(reply,AgentProtocol.Text(request["layout"],8),
-                                    AgentProtocol.Number(request["offset"],0,31));
+                                    AgentProtocol.Number(request["offset"],0,31),app.Confirm);
                                 break;
                             case "gesture":
                                 AgentProtocol.Keys(request,"op","frame_id","gesture","x","y","to_x","to_y");
@@ -185,13 +222,18 @@ namespace LightSpace
                                     AgentProtocol.Number(request["x"],0,4095), AgentProtocol.Number(request["y"],0,4095),
                                     AgentProtocol.Number(request["to_x"],0,4095), AgentProtocol.Number(request["to_y"],0,4095));
                                 break;
+                            case "scene_frame":
+                            case "scene_action":
                             case "action_frame":
                             case "frame":
                                 AgentProtocol.Keys(request, "op");
                                 string ticket = null;
-                                if (name == "action_frame" && !(surface is NativeSurface)) throw new LiveFailure("unsupported");
-                                using (Bitmap frame = name == "action_frame" ?
-                                    ((NativeSurface)surface).PrepareFrame(out ticket) : surface.Capture())
+                                if (name!="frame" && !(surface is NativeSurface)) throw new LiveFailure("unsupported");
+                                using (Bitmap frame = name=="action_frame" || name=="scene_action" ?
+                                    app.PrepareFrame(out ticket,name=="scene_action",app.Confirm) :
+                                    name=="scene_frame" ? app.ReadScene(app.Confirm) :
+                                    editor!=null ? editor.Capture(app,app.Confirm) :
+                                    app!=null ? app.Capture(app.Confirm) : browser.Capture(()=>BeforeDispatch(pipe)))
                                 {
                                     if (ticket != null) reply["frame_id"] = ticket;
                                     reply["width"] = frame.Width;
@@ -203,7 +245,16 @@ namespace LightSpace
                         }
                         Wire.Write(pipe, Wire.Encode(reply), Wire.MaxReply);
                     }
-                    catch (Exception error) { Fail(pipe, error, "result"); }
+                    catch (LiveFailure error)
+                    {
+                        if (project) editor.Invalidate();
+                        Fail(pipe,editor!=null && error.Code=="pixels" ? new LiveFailure("code_pixels") : error,"result");
+                    }
+                    catch (Exception error)
+                    {
+                        if (project) editor.Invalidate();
+                        Fail(pipe, error, "result");
+                    }
                 }
             }
             finally { Interlocked.Exchange(ref finishing, 1); }
@@ -215,7 +266,7 @@ namespace LightSpace
         private readonly IDisposable channel;
         private readonly Func<Map, CancellationToken, Func<bool>, Map> call;
         private readonly Func<bool> alive;
-        private readonly bool web;
+        private readonly bool web, pythonProject;
         private int disposed;
         public bool Valid { get { return Volatile.Read(ref disposed) == 0 && alive(); } }
 
@@ -224,9 +275,10 @@ namespace LightSpace
             if (web) ((AgentChannel)channel).Interrupt();
         }
 
-        internal RemoteSurface(string[] pages, IPEndPoint proxy, CancellationToken cancel, bool publicHttps=false)
+        internal RemoteSurface(string[] pages, IPEndPoint proxy, CancellationToken cancel, bool publicHttps=false, string engine="firefox")
         {
-            var start = new Map { { "op", "firefox" }, { "pages", pages } };
+            if (!BrowserEngines.Independent(engine)) throw new LiveFailure("scope");
+            var start = new Map { { "op", engine }, { "pages", pages } };
             if (publicHttps) start["publicHttps"]=true;
             if (proxy != null)
             {
@@ -238,17 +290,24 @@ namespace LightSpace
             channel = agent;
             alive = () => agent.IsValid;
             call = agent.Call;
-            try { Check(call(start, cancel, null)); }
+            try
+            {
+                if (engine=="chromium_shell") agent.PrepareShell(cancel);
+                Check(call(start, cancel, null));
+            }
             catch { Dispose(); throw; }
         }
 
-        internal RemoteSurface(string app, bool canvas, CancellationToken cancel, bool managed = false, bool messages = false)
+        internal RemoteSurface(string app, bool canvas, CancellationToken cancel, bool managed = false, bool messages = false,
+            int widgets = 0, bool pythonProject = false)
         {
+            if (pythonProject) CodeProject.CheckLaunch(app,canvas,managed,messages,widgets);
+            this.pythonProject=pythonProject;
             var agent = new AgentChannel(cancel,frameworkMessages:messages);
             channel = agent;
             alive = () => agent.IsValid;
             call = agent.Call;
-            try { ApplicationJob.Start(agent, app, canvas, managed, cancel); }
+            try { ApplicationJob.Start(agent, app, canvas, managed, cancel, widgets, pythonProject); }
             catch { Dispose(); throw; }
         }
 
@@ -299,13 +358,45 @@ namespace LightSpace
 
         private Map Request(Map query, Func<bool> confirm=null)
         {
+            if (pythonProject)
+            {
+                var op=Wire.Field(query,"op") as string;
+                if (op!="inspect" && op!="frame" && op!="app_windows" && op!="invoke" && op!="set_text")
+                    throw new LiveFailure("unsupported");
+                if ((op=="invoke" || op=="set_text") && confirm==null) throw new LiveFailure("expired");
+            }
             return Check(call(query,CancellationToken.None,confirm));
+        }
+
+        // Private, synchronous request for the coordinator only. Both challenges
+        // must pass in this exchange. No snapshot can be obtained via Request().
+        internal Map ProjectSnapshot(Func<bool> confirm)
+        {
+            if (!pythonProject) throw new LiveFailure("unsupported");
+            if (confirm==null || !Valid) throw new LiveFailure("expired");
+            int checks=0;
+            var reply=Check(call(new Map {{"op","project_snapshot"}},CancellationToken.None,delegate {
+                if (checks>=2 || !confirm()) return false;
+                checks++;
+                return true;
+            }));
+            if (checks!=2 || !Valid) throw new LiveFailure("expired");
+            AgentProtocol.Keys(reply,"ok","project");
+            var project=reply["project"] as Map;
+            CodeProject.CheckSnapshot(project);
+            return project;
         }
 
         public Map Inspect(int offset)
         {
-            var result = (Map)Request(new Map { { "op", "inspect" }, { "offset", offset } })["page"];
-            if (result.ContainsKey("layout"))
+            var reply=Request(new Map { { "op", "inspect" }, { "offset", offset } });
+            var result=reply["page"] as Map;
+            if (pythonProject)
+            {
+                AgentProtocol.Keys(reply,"ok","page");
+                CodeProject.CheckPage(result);
+            }
+            else if (result.ContainsKey("layout"))
             {
                 AgentProtocol.Keys(result, "site", "title", "text", "nextOffset", "truncated", "controls", "layout");
                 AgentProtocol.Check(Equals(result["site"],"后台应用"));
@@ -320,7 +411,18 @@ namespace LightSpace
             foreach (object c in AgentProtocol.Items(result["controls"], LiveCommon.MaxControls))
             {
                 var item = c as Map;
-                AgentProtocol.Keys(item, "control_id", "action", "role", "name", "value");
+                if (item!=null && item.ContainsKey("press_candidate"))
+                {
+                    AgentProtocol.Keys(item,"control_id","action","role","name","value","press_candidate");
+                    AgentProtocol.Check(Equals(result["site"],"后台应用") && Equals(item["press_candidate"],true) &&
+                        Equals(item["role"],"checkbox") && Equals(item["action"],"invoke"));
+                }
+                else if (item!=null && item.ContainsKey("requires_scroll"))
+                {
+                    AgentProtocol.Keys(item,"control_id","action","role","name","value","requires_scroll");
+                    AgentProtocol.Check(!Equals(result["site"],"后台应用") && Equals(item["requires_scroll"],true));
+                }
+                else AgentProtocol.Keys(item, "control_id", "action", "role", "name", "value");
                 AgentProtocol.Check(LiveCommon.IsId(item["control_id"] as string) &&
                     (Equals(item["action"], "invoke") || Equals(item["action"], "set_text")));
                 AgentProtocol.Text(item["role"], 32);
@@ -332,18 +434,26 @@ namespace LightSpace
 
         public void Act(string id, string action, string value)
         {
+            if (pythonProject) throw new LiveFailure("unsupported");
             Act(id,action,value,()=>true);
         }
 
         internal void Act(string id,string action,string value,Func<bool> confirm)
         {
-            if (action != "invoke" && action != "set_text") throw new LiveFailure("unsupported");
-            Request(new Map { { "op", action }, { "id", id }, { "value", value } },confirm);
+            if (action != "invoke" && action != "set_text" && action!="press") throw new LiveFailure("unsupported");
+            var reply=Request(new Map { { "op", action }, { "id", id }, { "value", value } },confirm);
+            if (pythonProject) AgentProtocol.Keys(reply,"ok");
         }
-        public void Open(int index) { Request(new Map { { "op", "open" }, { "index", index } }); }
-        public int Scroll(int percent)
+        public void Open(int index,Func<bool> confirm=null)
         {
-            return AgentProtocol.Number(Request(new Map { { "op", "scroll" }, { "percent", percent } })["position"], 0, 100);
+            var reply=Request(new Map { { "op", "open" }, { "index", index } },confirm ?? (()=>true));
+            AgentProtocol.Keys(reply,"ok");
+        }
+        public int Scroll(int percent,Func<bool> confirm=null)
+        {
+            var reply=Request(new Map { { "op", "scroll" }, { "percent", percent } },confirm ?? (()=>true));
+            AgentProtocol.Keys(reply,"ok","position");
+            return AgentProtocol.Number(reply["position"],0,100);
         }
         internal void Gesture(string ticket,string kind,int x,int y,int tx,int ty,Func<bool> confirm)
         {
@@ -358,9 +468,22 @@ namespace LightSpace
             return Picture(false,out unused);
         }
 
-        internal Bitmap Picture(bool action, out string ticket)
+        private Map PictureRequest(Map query,Func<bool> confirm)
         {
-            var result = Request(new Map { { "op", action ? "action_frame" : "frame" } });
+            int approvals=0;
+            var reply=Request(query,delegate {
+                if (!Valid || confirm!=null && !confirm()) return false;
+                approvals++;
+                return true;
+            });
+            if (approvals==0 || !Valid) throw new LiveFailure("expired");
+            return reply;
+        }
+
+        internal Bitmap Picture(bool action, out string ticket,bool canvasOnly=false,Func<bool> confirm=null)
+        {
+            string mode=canvasOnly ? (action ? "scene_action" : "scene_frame") : (action ? "action_frame" : "frame");
+            var result = PictureRequest(new Map { { "op", mode } },confirm);
             ticket = null;
             if (action)
             {

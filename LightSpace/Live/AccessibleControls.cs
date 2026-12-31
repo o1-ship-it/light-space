@@ -16,14 +16,21 @@ namespace LightSpace
         {
             internal IntPtr Host;
             internal TreeEntry Tree;
-            internal int[] Runtime;
+            internal int[] Runtime, ButtonId;
+            internal long ListedAt;
+            internal bool PressOffered;
+            internal string ButtonSelection, DocumentTitle;
             internal string Label, Value, Pattern, Role;
             internal System.Windows.Rect Bounds;
-            internal bool Same(Accessible other)
+            internal bool SameTarget(Accessible other)
             {
                 return other!=null && Tree==null && other.Tree==null && Host==other.Host &&
                     Pattern==other.Pattern && Role==other.Role && Label==other.Label &&
-                    Value==other.Value && Bounds.Equals(other.Bounds) && Runtime.SequenceEqual(other.Runtime);
+                    Bounds.Equals(other.Bounds) && Runtime.SequenceEqual(other.Runtime);
+            }
+            internal bool Same(Accessible other)
+            {
+                return SameTarget(other) && Value==other.Value;
             }
         }
 
@@ -132,6 +139,7 @@ namespace LightSpace
         private void AddAccessible(List<Map> items,Accessible item)
         {
             if (item.Tree!=null) item.Bounds=item.Tree.Area;
+            item.ListedAt=Stopwatch.GetTimestamp();
             var id=Guid.NewGuid().ToString("N");
             string action=item.Pattern=="value" ? "set_text" : "invoke";
             string prefix=item.Pattern=="expand" ? "展开 · " : item.Pattern=="collapse" ? "折叠 · " : "";
@@ -197,9 +205,76 @@ namespace LightSpace
             return content;
         }
 
+        // Some Qt accessibility providers expose whole layout panels as
+        // anonymous Buttons (including the parent of a device table).
+        // Descend only within the selected independent Qt window. This never
+        // makes the panel actionable or exempts it from pointer hit checks.
+        private bool QtPanel(IntPtr host, AutomationElement node, System.Windows.Rect content)
+        {
+            if (application.Local || host!=window || !ClassOf(host).StartsWith("Qt",StringComparison.Ordinal) ||
+                !Readable(node) || node.Current.IsOffscreen || !node.Current.IsEnabled ||
+                !String.IsNullOrEmpty(node.Current.Name)) return false;
+            var handle=new IntPtr(node.Current.NativeWindowHandle);
+            var box=node.Current.BoundingRectangle;
+            return (handle==IntPtr.Zero || handle==host) && !box.IsEmpty &&
+                box.Width>0 && box.Height>0 && content.Contains(box);
+        }
+
+        // Qt publishes an editable combo's underlying text via the parent
+        // ValuePattern, even when the edit is masked. Only describe a plain
+        // list-only combo. Never offer a selection action on its hidden list.
+        private static void DescribeQtChoice(AutomationElement node,System.Windows.Rect content,uint pid,
+            StringBuilder text)
+        {
+            if (text==null || !Readable(node) || node.Current.IsOffscreen || !node.Current.IsEnabled) return;
+            var box=node.Current.BoundingRectangle;
+            if (box.IsEmpty || box.Width<=0 || box.Height<=0 || !content.Contains(box)) return;
+            var raw=TreeWalker.RawViewWalker;
+            var list=raw.GetFirstChild(node);
+            if (list==null || list.Current.ProcessId!=pid || list.Current.ControlType!=ControlType.List ||
+                raw.GetNextSibling(list)!=null) return;
+            object pattern;
+            if (!node.TryGetCurrentPattern(ValuePattern.Pattern,out pattern)) return;
+            string label=node.Current.Name;
+            string value=((ValuePattern)pattern).Current.Value;
+            if (!Readable(node) || node.Current.ProcessId!=pid || node.Current.IsOffscreen ||
+                !box.Equals(node.Current.BoundingRectangle) || raw.GetNextSibling(list)!=null ||
+                !Automation.Compare(list,raw.GetFirstChild(node)) ||
+                String.IsNullOrWhiteSpace(value) || value.Length>256 || value.Any(Char.IsControl)) return;
+            if (!String.IsNullOrWhiteSpace(label) && label.Length<=120 && !label.Any(Char.IsControl))
+                text.AppendLine(label);
+            text.AppendLine(value);
+        }
+
+        // Do not reuse an old pattern across the final authorization callback.
+        // Re-read the provider's identity and sensitivity before reading values,
+        // then compare the complete actionable description and its fresh pattern.
+        private object CurrentAccessible(Accessible expected, AutomationElement node, uint pid,
+            System.Windows.Rect content, string written = null)
+        {
+            Check();
+            IntPtr host=expected.Host;
+            if (!UsableHost(host) || !content.Equals(AutomationClient(host)) || !ProviderBranch(node,pid,host) ||
+                !Readable(node) || !node.Current.IsEnabled || node.Current.IsOffscreen ||
+                !expected.Bounds.Equals(node.Current.BoundingRectangle) ||
+                !expected.Runtime.SequenceEqual(node.GetRuntimeId())) throw new LiveFailure("stale");
+            bool fold=expected.Pattern=="expand" || expected.Pattern=="collapse", closed;
+            object pattern;
+            var fresh=fold ? DescribeFold(host,node,pid,content,out pattern,out closed) :
+                Describe(node,pid,content,null,out pattern);
+            if (fresh==null || !IsWindowEnabled(window) || !UsableHost(host)) throw new LiveFailure("stale");
+            fresh.Host=host;
+            if (!application.QtWidgets && !SameWindowTitle(expected.DocumentTitle) ||
+                !expected.SameTarget(fresh) || !Readable(node) || !node.Current.IsEnabled ||
+                (written==null ? expected.Value!=fresh.Value :
+                    fresh.Pattern!="value" || fresh.Value.Replace("\r\n","\n")!=written.Replace("\r\n","\n")))
+                throw new LiveFailure("stale");
+            return pattern;
+        }
+
         // Inspect only this client rectangle and its own descendants. Exclude
         // title-bar commands, invisible entries, foreign PIDs and password subtrees.
-        private bool ScanAccessible(IntPtr host,List<Map> items, StringBuilder text, Accessible expected, string value, Stopwatch clock)
+        private bool ScanAccessible(IntPtr host,List<Map> items, StringBuilder text, Accessible expected, string value, Stopwatch clock,bool press=false)
         {
             Check();
             uint pid;
@@ -233,6 +308,18 @@ namespace LightSpace
                     object pattern;
                     var fold=DescribeFold(host,node,pid,content,out pattern,out closed);
                     var item=foldTarget ? fold : Describe(node,pid,content,text,out pattern);
+                    // In an opted-in Qt task, use the verified page operation.
+                    // InvokePattern on a Qt tab can succeed without switching.
+                    if (application.QtWidgets && host==window && node.Current.ControlType==ControlType.TabItem)
+                        item=null;
+                    if (node.Current.ControlType==ControlType.ComboBox && !application.Local &&
+                        ClassOf(host).StartsWith("Qt",StringComparison.Ordinal))
+                    {
+                        // Never expose a hidden list or editable combo subtree,
+                        // even when its structure or visibility is uncertain.
+                        closed=true;
+                        if (host==window && expected==null) DescribeQtChoice(node,content,pid,text);
+                    }
                     if (expected==null && fold!=null && !readOnly && IsWindowEnabled(window))
                     {
                         if (node.Current.ControlType==ControlType.Group) text.AppendLine(fold.Label);
@@ -249,30 +336,25 @@ namespace LightSpace
                             if (!Readable(node) || !node.Current.IsEnabled || node.Current.ProcessId!=pid ||
                                 !IsWindowEnabled(window) || node.Current.IsOffscreen) throw new LiveFailure("stale");
                             Confirm();
-                            Check();
-                            if (!ProviderBranch(node,pid,host) || !content.Equals(AutomationClient(host)))
-                                throw new LiveFailure("stale");
-                            var fresh=foldTarget ? DescribeFold(host,node,pid,content,out pattern,out closed) :
-                                Describe(node,pid,content,null,out pattern);
-                            if (fresh==null || !IsWindowEnabled(window) || !UsableHost(host)) throw new LiveFailure("stale");
-                            fresh.Host=host;
-                            if (!expected.Same(fresh)) throw new LiveFailure("stale");
+                            pattern=CurrentAccessible(expected,node,pid,content);
                             Confirm();
                             if (!UsableHost(host)) throw new LiveFailure("stale");
+                            if (!press) pattern=CurrentAccessible(expected,node,pid,content);
                             try
                             {
-                                if (foldTarget) Fold(item,(ExpandCollapsePattern)pattern);
+                                if (press) PressQtTool(host,node,expected);
+                                else if (foldTarget) Fold(item,(ExpandCollapsePattern)pattern);
                                 else if (item.Pattern=="value")
                                 {
                                     var field=(ValuePattern)pattern;
                                     field.SetValue(value);
-                                    if (!Readable(node) || field.Current.Value.Replace("\r\n","\n")!=value.Replace("\r\n","\n"))
-                                        throw new LiveFailure("result");
+                                    try { CurrentAccessible(expected,node,pid,content,value); }
+                                    catch (LiveFailure) { throw new LiveFailure("result"); }
                                 }
                                 else if (item.Pattern=="invoke")
                                 {
                                     if (application!=null && application.Local && ClassOf(window).StartsWith("Qt",StringComparison.Ordinal))
-                                        InvokeQt(host,(InvokePattern)pattern);
+                                        InvokeQt(host,()=> (InvokePattern)CurrentAccessible(expected,node,pid,content));
                                     else ((InvokePattern)pattern).Invoke();
                                 }
                                 else if (item.Pattern=="toggle")
@@ -291,7 +373,11 @@ namespace LightSpace
                                 else throw new LiveFailure("unsupported");
                                 return true;
                             }
-                            catch (LiveFailure) { throw; }
+                            catch (LiveFailure failure)
+                            {
+                                if (press && failure.Code=="point") throw new LiveFailure("press_target");
+                                throw;
+                            }
                             catch (Exception) { throw new LiveFailure("result"); }
                         }
                         if (expected==null && !readOnly)
@@ -302,7 +388,8 @@ namespace LightSpace
                 }
                 var sibling=walker.GetNextSibling(node);
                 // Descending into an edit risks exposing protected internal content.
-                if (branch && !closed && node.Current.ControlType!=ControlType.Edit && node.Current.ControlType!=ControlType.Button &&
+                if (branch && !closed && node.Current.ControlType!=ControlType.Edit &&
+                    (node.Current.ControlType!=ControlType.Button || QtPanel(host,node,content)) &&
                     node.Current.ControlType!=ControlType.CheckBox && node.Current.ControlType!=ControlType.RadioButton &&
                     node.Current.ControlType!=ControlType.Text && stack.Count<24)
                 {
@@ -323,7 +410,7 @@ namespace LightSpace
         // A framework may draw several logical controls in one HWND (WPF,
         // Qt, etc.). Compare the dispatched coordinates with its own automation
         // descendants, without reading values or performing global hit testing.
-        private void CheckLogicalTarget(IntPtr control, System.Drawing.Point[] route)
+        private void CheckLogicalTarget(IntPtr control, System.Drawing.Point[] route,Accessible expected=null,AutomationElement target=null)
         {
             if (control!=window && !ClassOf(control).StartsWith("HwndWrapper",StringComparison.Ordinal) &&
                 !ClassOf(control).StartsWith("Qt",StringComparison.Ordinal)) return;
@@ -335,24 +422,44 @@ namespace LightSpace
                 if (DesktopNative.GetWindowThreadProcessId(control,out pid)==0 || root==null ||
                     root.Current.ProcessId!=pid || root.Current.NativeWindowHandle!=control.ToInt32() ||
                     root.Current.IsPassword || root.Current.ControlType==ControlType.Edit) throw new LiveFailure("point");
+                // Fetch the non-content properties of one element in a single
+                // provider round trip. Keep the bounded walk and never cache
+                // descendants, names or values across dispatches.
+                var request=new CacheRequest {TreeScope=TreeScope.Element};
+                request.Add(AutomationElement.BoundingRectangleProperty);
+                request.Add(AutomationElement.IsPasswordProperty);
+                request.Add(AutomationElement.ControlTypeProperty);
+                request.Add(AutomationElement.ProcessIdProperty);
+                request.Add(AutomationElement.IsOffscreenProperty);
+                request.Add(AutomationElement.IsEnabledProperty);
                 var walker=TreeWalker.ControlViewWalker;
                 var stack=new Stack<AutomationElement>();
                 var clock=Stopwatch.StartNew();
-                var node=walker.GetFirstChild(root);
+                var node=walker.GetFirstChild(root,request);
                 int count=0;
+                var proof=expected==null ? null : new PressProof();
                 while (node!=null)
                 {
                     if (++count>250 || clock.ElapsedMilliseconds>2300) throw new LiveFailure("point");
-                    var box=node.Current.BoundingRectangle;
-                    bool field=node.Current.IsPassword || node.Current.ControlType==ControlType.Edit;
-                    if (box.IsEmpty && field && !node.Current.IsOffscreen) throw new LiveFailure("point");
+                    var box=node.Cached.BoundingRectangle;
+                    bool field=node.Cached.IsPassword || node.Cached.ControlType==ControlType.Edit;
+                    if (box.IsEmpty && field && !node.Cached.IsOffscreen) throw new LiveFailure("point");
                     int hits=route.Count(p=>box.Contains(p.X,p.Y));
-                    if (hits!=0 && (hits!=route.Length || field || node.Current.ProcessId!=pid ||
-                        !node.Current.IsEnabled || node.Current.IsOffscreen)) throw new LiveFailure("point");
-                    var sibling=walker.GetNextSibling(node);
-                    if (!field && node.Current.ProcessId==pid && node.Current.ControlType!=ControlType.TitleBar)
+                    if (proof!=null)
                     {
-                        var child=walker.GetFirstChild(node);
+                        bool sameLabel=!field && node.Cached.ProcessId==pid && !node.Cached.IsOffscreen &&
+                            node.Cached.ControlType==ControlType.CheckBox && Readable(node) &&
+                            String.Equals(node.Current.Name.Trim(),expected.Label.Trim(),StringComparison.OrdinalIgnoreCase);
+                        bool same=sameLabel && expected.Runtime.SequenceEqual(node.GetRuntimeId()) &&
+                            box.Equals(expected.Bounds) && Automation.Compare(node,target);
+                        proof.Observe(sameLabel,same,hits!=0,hits!=0 && !same && IsContainerOf(node,target,root,walker));
+                    }
+                    if (hits!=0 && (hits!=route.Length || field || node.Cached.ProcessId!=pid ||
+                        !node.Cached.IsEnabled || node.Cached.IsOffscreen)) throw new LiveFailure("point");
+                    var sibling=walker.GetNextSibling(node,request);
+                    if (!field && node.Cached.ProcessId==pid && node.Cached.ControlType!=ControlType.TitleBar)
+                    {
+                        var child=walker.GetFirstChild(node,request);
                         if (child!=null)
                         {
                             if (sibling!=null) stack.Push(sibling);
@@ -362,6 +469,7 @@ namespace LightSpace
                     }
                     node=sibling ?? (stack.Count==0 ? null : stack.Pop());
                 }
+                if (proof!=null && !proof.Unique) throw new LiveFailure("point");
             }
             catch (Exception) { throw new LiveFailure("point"); }
         }
@@ -370,7 +478,7 @@ namespace LightSpace
 
         // Some Qt providers keep Invoke on the stack until their modal menu closes.
         // Only the local per-job helper uses this path. Never reissue an ambiguous action.
-        private void InvokeQt(IntPtr host, InvokePattern pattern)
+        private void InvokeQt(IntPtr host, Func<InvokePattern> current)
         {
             if (pendingInvoke!=null && pendingInvoke.IsAlive) throw new LiveFailure("result");
             var before=TopWindows();
@@ -383,6 +491,7 @@ namespace LightSpace
                     application.VerifyDesktop();
                     if (!UsableHost(host)) throw new LiveFailure("stale");
                     Confirm();
+                    var pattern=current();
                     // No IPC, target lookup or mutable workspace access after dispatch.
                     System.Threading.Volatile.Write(ref dispatched,1);
                     pattern.Invoke();
@@ -407,10 +516,10 @@ namespace LightSpace
             if (error!=null) throw error;
         }
 
-        private void ActAccessible(Accessible target,string value)
+        private void ActAccessible(Accessible target,string value,bool press)
         {
             if (pendingInvoke!=null && pendingInvoke.IsAlive) throw new LiveFailure("result");
-            try { ScanAccessible(target.Host,null,null,target,value,Stopwatch.StartNew()); }
+            try { ScanAccessible(target.Host,null,null,target,value,Stopwatch.StartNew(),press); }
             catch (LiveFailure) { throw; }
             catch (Exception) { throw new LiveFailure("stale"); }
         }

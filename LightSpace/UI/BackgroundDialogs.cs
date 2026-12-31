@@ -13,7 +13,7 @@ namespace LightSpace
         internal string Id;
 
         internal CommandDialog(Map[] commands):base("菜单命令",
-            "只显示当前窗口已启用的标准菜单。调用可能更改文件或提交数据。自绘菜单或尚未生成的菜单可能不会列出。",
+            "只显示当前窗口已启用的标准菜单或 Qt 菜单。调用可能更改文件或提交数据。自绘菜单或尚未生成的菜单可能不会列出。",
             "执行一次",696,456)
         {
             AcceptButton=null;
@@ -26,7 +26,7 @@ namespace LightSpace
             Apply.Enabled=false;
             list.SelectedIndexChanged+=delegate { Apply.Enabled=list.SelectedIndex>=0; };
             Feedback.ForeColor=Ui.Muted;
-            Feedback.Text=commands.Length==0 ? "没有可用的标准菜单命令。可尝试「操作控件」。" :
+            Feedback.Text=commands.Length==0 ? "没有可用的菜单命令。可尝试「操作控件」。" :
                 "核对路径后执行。发送后请检查结果或新窗口。";
         }
 

@@ -17,9 +17,17 @@ namespace LightSpace
             internal IntPtr Window;
             internal Rect Bounds;
             internal byte[] Pixels;
+            internal Scene Scene;
+            internal string WidgetTicket;
+            internal FrameRoute Native;
         }
         private ActionFrame armed;
-        private void Disarm() { armed = null; }
+        private void Disarm()
+        {
+            var frame=armed;
+            armed=null;
+            if (frame!=null) ReleaseRoute(frame.Native);
+        }
 
         [DllImport("user32.dll", CharSet=CharSet.Unicode)]
         private static extern IntPtr SendMessageTimeout(IntPtr h, uint message, IntPtr wp, IntPtr lp,
@@ -37,25 +45,48 @@ namespace LightSpace
 
         private static byte[] HashImage(Bitmap bitmap)
         {
-            return DesktopNative.Digest(AgentProtocol.ReadPixels(bitmap.Size,bitmap));
+            return AgentProtocol.PixelDigest(bitmap);
         }
 
-        internal Bitmap PrepareFrame(out string id)
+        internal Bitmap PrepareFrame(out string id,bool canvasOnly=false,Action authorize=null)
         {
             Disarm();
             if (!canvas || readOnly) throw new LiveFailure("scope");
             Check();
-            var picture = Capture();
+            Scene scene=null;
+            Rect captured=new Rect();
+            string widgetTicket=null;
+            if (!canvasOnly && application.QtWidgets)
+            {
+                if (!ClientDrawing()) throw new LiveFailure("frame_target");
+                widgetTicket=ManagedFrames.WidgetHit(desktop,window,application.PrimaryPid,false);
+                if (!LiveCommon.IsId(widgetTicket)) throw new LiveFailure("frame_target");
+            }
+            var pending=new ActionFrame {Window=window,WidgetTicket=widgetTicket,
+                Native=application.QtWidgets ? null : new FrameRoute()};
+            Bitmap picture=null;
             try
             {
+                CheckFrameRoute(pending.Native,true);
+                picture=canvasOnly ? SceneFrame(out scene,out captured,authorize:authorize) : Capture(authorize);
+                CheckFrameRoute(pending.Native);
                 Rect bounds;
-                if (!FrameBounds(out bounds) || picture.Width != bounds.Right-bounds.Left ||
-                    picture.Height != bounds.Bottom-bounds.Top) throw new LiveFailure("frame_changed");
-                armed = new ActionFrame { Window = window, Bounds = bounds, Pixels = HashImage(picture) };
+                if (!FrameBounds(out bounds) || (canvasOnly ? !SameRect(captured,bounds) :
+                    picture.Width!=bounds.Right-bounds.Left || picture.Height!=bounds.Bottom-bounds.Top))
+                    throw new LiveFailure("frame_changed");
+                pending.Bounds=bounds;
+                pending.Pixels=HashImage(picture);
+                pending.Scene=scene;
+                armed=pending;
                 id = armed.Id;
                 return picture;
             }
-            catch { picture.Dispose(); throw; }
+            catch
+            {
+                ReleaseRoute(pending.Native);
+                if (picture!=null) picture.Dispose();
+                throw;
+            }
         }
 
         // Resolve only descendants of the bound top-level window. APIs such as
@@ -113,19 +144,38 @@ namespace LightSpace
                 0x23,450,out result) != IntPtr.Zero;
         }
 
-        private void ButtonStroke(IntPtr control, Rect rect, uint down, Point a, Point b)
+        [DllImport("user32.dll")]
+        private static extern uint GetDoubleClickTime();
+
+        // Qt on Windows turns WM_*DBLCLK back into a press and recognizes
+        // double clicks from the previous press timestamp. Separate commands
+        // before the grant/target checks, never between those checks and down.
+        private readonly Stopwatch lastQtStroke=new Stopwatch();
+        private bool QtWindow { get { return application.QtWidgets || ClassOf(window).StartsWith("Qt",StringComparison.Ordinal); } }
+        private void SeparateQtStrokes()
+        {
+            if (!lastQtStroke.IsRunning || !QtWindow) return;
+            long delay=GetDoubleClickTime()+25L-lastQtStroke.ElapsedMilliseconds;
+            if (delay>5025) throw new LiveFailure("point");
+            if (delay>0) System.Threading.Thread.Sleep((int)delay);
+        }
+
+        private void ButtonStroke(IntPtr control, Rect rect, uint down, Point a, Point b, Action follow=null)
         {
             bool right=down==0x204;
             Point last=a;
             bool delivered=false;
             try
             {
-                if (!SendPoint(control,down,right ? 2 : 1,a)) throw new LiveFailure("result");
+                bool sent=SendPoint(control,down,right ? 2 : 1,a);
+                lastQtStroke.Restart();
+                if (!sent) throw new LiveFailure("result");
                 if (a!=b)
                     for (int step=1; step<=8; step++)
                     {
                         ConfirmNextStep();
-                        if (!StillBound(control,rect)) throw new LiveFailure("result");
+                        if (follow!=null) follow();
+                        if (!StillBound(control,rect)) throw new LiveFailure("partial");
                         last = new Point(a.X+(b.X-a.X)*step/8,a.Y+(b.Y-a.Y)*step/8);
                         if (!SendPoint(control,0x200,1,last)) throw new LiveFailure("result");
                     }
@@ -141,7 +191,13 @@ namespace LightSpace
         internal void Gesture(string ticket, string kind, int x, int y, int toX, int toY)
         {
             var frame = armed;
-            Disarm();
+            armed=null;
+            try { DispatchGesture(frame,ticket,kind,x,y,toX,toY); }
+            finally { if (frame!=null) ReleaseRoute(frame.Native); }
+        }
+
+        private void DispatchGesture(ActionFrame frame,string ticket,string kind,int x,int y,int toX,int toY)
+        {
             if (!canvas || readOnly) throw new LiveFailure("scope");
             Check();
             if (frame == null || frame.Window != window || frame.Id != ticket || frame.Age.ElapsedMilliseconds > 60000)
@@ -150,10 +206,19 @@ namespace LightSpace
             Rect bounds;
             if (!FrameBounds(out bounds) || !SameRect(bounds,frame.Bounds)) throw new LiveFailure("frame_bounds");
             var origin = new Point(bounds.Left,bounds.Top);
+            if (frame.Scene!=null)
+            {
+                var area=frame.Scene.Area;
+                if (kind=="drag_across" || !new Rectangle(Point.Empty,area.Size).Contains(x,y) ||
+                    !new Rectangle(Point.Empty,area.Size).Contains(toX,toY)) throw new LiveFailure("point");
+                origin.Offset(area.Location);
+            }
             var start = new Point(origin.X+x,origin.Y+y);
             var end = new Point(origin.X+toX,origin.Y+toY);
             if (!Contains(bounds,start) || !Contains(bounds,end)) throw new LiveFailure("point");
             Clear();
+            if (kind!="move" && !kind.StartsWith("wheel_",StringComparison.Ordinal)) SeparateQtStrokes();
+            CheckFrameRoute(frame.Native);
             if (kind=="drag_across")
             {
                 DragAcross(frame,start,end);
@@ -167,9 +232,11 @@ namespace LightSpace
 
             var route = kind != "drag" ? new[] { start } : Enumerable.Range(0,9).Select(i =>
                 new Point(start.X+(end.X-start.X)*i/8,start.Y+(end.Y-start.Y)*i/8)).ToArray();
+            var startPixel=new Point(x,y);
+            var endPixel=new Point(toX,toY);
             CheckLogicalTarget(control,route);
-            using (var current = Capture())
-                if (!HashImage(current).SequenceEqual(frame.Pixels)) throw new LiveFailure("frame_pixels");
+            VerifyWidgets(frame,startPixel,endPixel);
+            VerifyPicture(frame,startPixel,endPixel);
             Rect after;
             Point check;
             foreach(var point in route)
@@ -183,8 +250,45 @@ namespace LightSpace
             // A non-CS_DBLCLKS window would receive only a single click.
             // Refuse before the first down rather than guess at its semantics.
             if (kind=="double_click" && (ClassLong(control,-26)&8)==0) throw new LiveFailure("unsupported");
+            // Approval may run arbitrary asynchronous work. The next step
+            // must still point at the same logical recipient, including
+            // widgets and scenes which do not have a separate HWND.
+            Action<bool> validate=delegate(bool next) {
+                var elapsed=Stopwatch.StartNew();
+                if (application.QtWidgets)
+                {
+                    bool modal=ManagedFrames.WidgetModal(desktop,window,application.PrimaryPid);
+                    foreach (var point in route) EnsureUncovered(window,point,modal);
+                    VerifyWidgets(frame,startPixel,endPixel,next);
+                }
+                else
+                {
+                    CheckLogicalTarget(control,route);
+                    CheckFrameRoute(frame.Native);
+                }
+                Rect actual;
+                Point local;
+                if (frame.Age.ElapsedMilliseconds>60000 || !FrameBounds(out actual) || !SameRect(actual,bounds))
+                    throw new LiveFailure("frame_target");
+                foreach (var point in route)
+                    if (Hit(point,out local)!=control || local.X!=a.X+point.X-start.X ||
+                        local.Y!=a.Y+point.Y-start.Y) throw new LiveFailure("frame_target");
+                if (!StillBound(control,rect) || elapsed.ElapsedMilliseconds>200) throw new LiveFailure("frame_target");
+            };
+            Action continueStroke=delegate {
+                try { validate(true); }
+                catch (LiveFailure) { throw new LiveFailure("partial"); }
+            };
             Confirm();
-            if (!StillBound(control,rect) || frame.Age.ElapsedMilliseconds>60000) throw new LiveFailure("frame_target");
+            validate(false);
+            if (application.QtWidgets)
+            {
+                // Compare pixels after the first approval, then renew the grant
+                // and re-check object identity after the slow render.
+                VerifyPicture(frame,startPixel,endPixel);
+                Confirm();
+                validate(false);
+            }
             if (wheel)
             {
                 uint message=kind=="wheel_left" || kind=="wheel_right" ? 0x20eu : 0x20au;
@@ -197,13 +301,13 @@ namespace LightSpace
             }
             else
             {
-                ButtonStroke(control,rect,kind=="right_click" ? 0x204u : 0x201u,a,b);
+                ButtonStroke(control,rect,kind=="right_click" ? 0x204u : 0x201u,a,b,continueStroke);
                 if (kind=="double_click")
                 {
                     ConfirmNextStep();
-                    Point current;
-                    if (!StillBound(control,rect) || Hit(start,out current)!=control || current!=a)
-                        throw new LiveFailure("result");
+                    continueStroke();
+                    if (QtWindow && lastQtStroke.ElapsedMilliseconds>=GetDoubleClickTime())
+                        throw new LiveFailure("partial");
                     ButtonStroke(control,rect,0x203,a,a);
                 }
             }

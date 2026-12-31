@@ -45,7 +45,7 @@ namespace LightSpace
             Require(owner.State().Space.IsAgent == agent, "Wrong note execution account");
             using (var client = new Client())
             {
-                Require(client.ToolCount == 34, "Incomplete catalog");
+                Require(client.ToolCount == 35, "Incomplete catalog");
                 Require(Equals(client.Tool("get_workspace_status", new { })["state"], "disconnected"), "Default grant");
                 Denied(client.Raw("read_note", new { workspace_id = "guess" }), "not_connected");
                 var pending = client.Tool("request_access", new { });
@@ -146,6 +146,14 @@ namespace LightSpace
         [STAThread]
         internal static int Main(string[] args)
         {
+#if LIGHTSPACE_FLOW_MANAGER
+            if (args.Length!=1 || args[0]!="--serial-books") return 2;
+            return ApplicationTests.SerialBooks();
+#else
+#if LIGHTSPACE_BROWSER_CHECKS
+            if (args.Length!=1 || !new[]{"--test-windowed-firefox","--live-agent","--test-chromium-shell"}.Contains(args[0])) return 2;
+            Console.WriteLine("Private offline browser guard checks enabled. Never use this build as the manager.");
+#endif
             try
             {
                 if (args.Length == 2 && args[0] == "--check-image") return ApplicationTests.CheckImage(args[1]);
@@ -154,6 +162,11 @@ namespace LightSpace
                 if (args.Length > 0 && args[0] == "--shared-window") return SharedWindowTests.Run(args);
                 if (args.Length == 1 && args[0] == "--catalog") return ApplicationTests.Catalog();
                 if (args.Length == 1 && args[0] == "--input") return ApplicationTests.Input();
+                if (args.Length == 1 && args[0] == "--test-windowed-firefox")
+                    return LiveTests.Run(true,false,false,true,false,true);
+                if (args.Length == 1 && args[0] == "--test-chromium-shell")
+                    return LiveTests.Run(true,false,false,true,true);
+                if (args.Length == 1 && args[0] == "--qt-press") return ApplicationTests.Qt(true);
                 if (args.Length == 1 && args[0] == "--qt") return ApplicationTests.Qt();
                 if (args.Length == 1 && args[0] == "--mixed") return ApplicationTests.Mixed();
                 if (args.Length == 1 && args[0] == "--native-frame") return ApplicationTests.NativeFrames();
@@ -191,6 +204,19 @@ namespace LightSpace
                     AgentProtocolTests.Run();
                     return 0;
                 }
+                if (args.Length==1 && args[0]=="--akel-page") return ApplicationTests.AkelPage();
+                if (args.Length==1 && args[0]=="--qt6-calculator") return ApplicationTests.QalPress(true,true);
+                if (args.Length==1 && args[0]=="--qal-press") return ApplicationTests.QalPress(true);
+                if (args.Length==1 && args[0]=="--widget-live") return ApplicationTests.WidgetLive();
+                if (args.Length==1 && args[0]=="--widget-protocol") return ApplicationTests.WidgetProtocol();
+                if (args.Length==1 && args[0]=="--network-config") return ApplicationTests.NetworkApps(true,true,true,true);
+                if (args.Length==1 && args[0]=="--network-edit") return ApplicationTests.NetworkApps(true,true,true);
+                if (args.Length==1 && args[0]=="--network-menus") return ApplicationTests.NetworkApps(true,true);
+                if (args.Length==1 && args[0]=="--network-canvas") return ApplicationTests.NetworkApps(true);
+                if (args.Length==1 && args[0]=="--network-apps") return ApplicationTests.NetworkApps();
+                if (args.Length==1 && args[0]=="--code-project") return PermissionTests.ProjectTask();
+                if (args.Length==1 && args[0]=="--code-document") return PermissionTests.CodeTask();
+                if (args.Length==1 && args[0]=="--shell-public") return PermissionTests.PublicBrowser(true,true);
                 if (args.Length==1 && args[0]=="--agent-public") return PermissionTests.PublicBrowser(true);
                 if (args.Length==1 && args[0]=="--browser-public") return PermissionTests.PublicBrowser();
                 if (args.Length==1 && args[0]=="--closure") return PermissionTests.StatusAfterRelease();
@@ -217,6 +243,7 @@ namespace LightSpace
                 return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+#endif
         }
     }
 }

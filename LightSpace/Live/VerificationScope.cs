@@ -50,9 +50,15 @@ namespace LightSpace
     internal sealed partial class WebSurface
     {
         internal readonly bool LocalVerification;
+        internal static string ChallengeFailure(bool local,bool broad,bool embedded,bool failed)
+        {
+            if (!local) return broad ? "verification_unavailable" : "verification_scope";
+            return failed ? "navigation" : embedded ? "scope" : "verification_required";
+        }
+
         internal string FailedNavigation(string url)
         {
-            if (VerificationScope.IsChallenge(url)) return LocalVerification ? "navigation" : "verification_scope";
+            if (VerificationScope.IsChallenge(url)) return ChallengeFailure(LocalVerification,route.PublicHttps,false,true);
             return route.Permitted(url) ? "navigation" : "redirect_scope";
         }
 

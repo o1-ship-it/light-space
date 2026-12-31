@@ -84,6 +84,7 @@ namespace LightSpace
                 {
                     input.BaseStream.Position=0;
                     image.Fingerprint=ApplicationJob.Digest(input.BaseStream);
+                    image.Widgets=WidgetRuntime.Detect(path,image);
                 }
             }
             return path;
@@ -240,7 +241,8 @@ namespace LightSpace
                     using (var timer = new Timer(delegate { Interrupt(); }, null, query == null ? 18000 : Equals(query["op"],"inspect") || Equals(query["op"],"overview") || Equals(query["op"],"key_targets") || confirm!=null ? 14000 : 6500, Timeout.Infinite))
                     {
                         if (query != null) Wire.Write(pipe, Wire.Encode(query), 65536);
-                        return LiveServer.Reply(pipe,confirm);
+                        return LiveServer.Reply(pipe,confirm,query!=null && Equals(query["op"],"overview"),
+                            query!=null && Equals(query["op"],"gesture"));
                     }
                 }
                 catch

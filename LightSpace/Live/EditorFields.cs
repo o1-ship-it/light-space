@@ -18,6 +18,57 @@ namespace LightSpace
                 TextOf(window,160)==title;
         }
 
+        // AkelEdit's WM_SETTEXT clears undo history. Use its own undoable
+        // replacement, not key events. RichEdit-compatible selection offsets
+        // count CRLF as one character, unlike WM_GETTEXT. A changed selection
+        // must never turn a whole-document edit into an insertion.
+        private bool SameDocument(Element field,string value)
+        {
+            IntPtr h=field.Handle;
+            return Tagged(h) && EnabledControl(h) && SameControlLocation(field) &&
+                ClassOf(h)==field.Class && GetWindowLong(h,-16)==field.Style && GetDlgCtrlID(h)==field.Id &&
+                PlainEdit(h,field.Style) && WritableDocument(h,field.DocumentTitle,value) &&
+                TextOf(h,32000)==value && Tagged(h) && PlainEdit(h,GetWindowLong(h,-16));
+        }
+
+        private static bool DocumentSelection(IntPtr h,int end)
+        {
+            IntPtr selection;
+            return SendMessageTimeout(h,0xb0,IntPtr.Zero,IntPtr.Zero,0x23,400,out selection)!=IntPtr.Zero &&
+                selection.ToInt64()==((long)end<<16);
+        }
+
+        private void ReplaceDocument(Element field,string text)
+        {
+            IntPtr h=field.Handle,result;
+            string before=field.Caption;
+            string after=text.Replace("\r\n","\n").Replace("\r","\n").Replace("\n","\r\n");
+            if (before==after) return;
+            int end=before.Replace("\r\n","\n").Length;
+            if (!SameDocument(field,before)) throw new LiveFailure("stale");
+            Confirm();
+            if (!SameDocument(field,before)) throw new LiveFailure("stale");
+            if (SendMessageTimeout(h,0xb1,IntPtr.Zero,new IntPtr(-1),0x23,500,out result)==IntPtr.Zero)
+                throw new LiveFailure("result");
+            ConfirmNextStep();
+            if (!SameDocument(field,before) || !DocumentSelection(h,end)) throw new LiveFailure("result");
+            ConfirmNextStep();
+            if (!SameDocument(field,before) || !DocumentSelection(h,end)) throw new LiveFailure("result");
+            if (SendMessageTimeout(h,0xc2,new IntPtr(1),after,0x23,1100,out result)==IntPtr.Zero)
+                throw new LiveFailure("result");
+
+            // Leave the caret at the start, as before. Otherwise a following
+            // forward Replace All would silently skip the newly written text.
+            ConfirmNextStep();
+            if (!SameDocument(field,after)) throw new LiveFailure("result");
+            int modified;
+            if (!Tagged(h) || !EnabledControl(h) || !SameControlLocation(field)) throw new LiveFailure("result");
+            ConfirmNextStep();
+            if (!SameDocument(field,after) || SendMessageTimeout(h,0xb1,IntPtr.Zero,IntPtr.Zero,0x23,500,out result)==IntPtr.Zero ||
+                !SameDocument(field,after) || !DocumentSelection(h,0) ||
+                !IntegerMessage(h,0xb8,0,out modified) || modified==0) throw new LiveFailure("result");
+        }
+
         // Some native dialogs create their labels *after* both edit boxes.
         // Only associate a unique left-hand label on the same row. Ignore
         // unrelated subtrees and only consider text already read by Inspect.

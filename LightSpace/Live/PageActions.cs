@@ -51,9 +51,15 @@ namespace LightSpace
                 }
                 return null;
             }
+            // An icon can paint the centre of its button. Another action cannot
+            // stand in for the button, even when its accessible label is unchanged.
+            const nestedAction='a[href],button,input,select,textarea,label,summary,iframe,object,embed,'+
+                'audio[controls],video[controls],[tabindex],[contenteditable],[onclick],[onpointerdown],'+
+                '[onmousedown],[onkeydown],[aria-haspopup],[aria-pressed],[aria-checked],[aria-selected],'+
+                '[role]:not([role=img i],[role=none i],[role=presentation i],[role=generic i])';
             // Hit-test only in the page viewport, without scrolling or injecting input.
             // A slotted node may already be the hit in its outer document.
-            function exposed(el,r,place,descendants){
+            function exposed(el,r,place,descendants,label=false){
                 const x=r.left+r.width/2,y=r.top+r.height/2;
                 if(x<0||y<0||x>=innerWidth||y>=innerHeight)return false;
                 let hit=document.elementFromPoint(x,y);
@@ -63,15 +69,53 @@ namespace LightSpace
                     if(typeof root.elementFromPoint!=='function')return false;
                     hit=root.elementFromPoint(x,y);
                 }
-                return hit===el||descendants&&!!hit&&el.contains(hit);
+                if(hit===el)return true;
+                if(!descendants||!hit||!el.contains(hit))return false;
+                // Reading a label that wraps its input must not require the
+                // label itself to be a safe click target.
+                if(label)return true;
+                for(let i=0;hit&&hit!==el&&i<96;i++,hit=hit.parentElement){
+                    if(hit.shadowRoot||hit.matches(nestedAction))return false;
+                }
+                return hit===el;
             }
-            function visible(el,place=placement(el)){
+            // Only the top-level document can be scrolled, and only vertically.
+            // Test the entire text range, not just the first glyph of a clipped
+            // line. A control's own border is not one of its clipping ancestors.
+            function reachable(r,place,control=null){
+                const doc=document.documentElement;
+                if(!place||r.width<=0||r.height<=0||r.left<0||r.right>doc.clientWidth||
+                    r.top+scrollY<0||r.bottom+scrollY>doc.scrollHeight+1)return false;
+                const outside=r.top<0||r.bottom>innerHeight;
+                for(const n of place.path){
+                    const css=getComputedStyle(n);
+                    if(outside&&(css.position==='fixed'||css.position==='sticky'||n===doc&&css.overflowY==='clip')||
+                        css.clip&&css.clip!=='auto'||css.clipPath&&css.clipPath!=='none')return false;
+                    if(n===control||n===doc||css.display==='contents')continue;
+                    const paint=/paint|strict|content/.test(css.contain);
+                    const x=paint||css.overflowX!=='visible',y=paint||css.overflowY!=='visible';
+                    if(!x&&!y)continue;
+                    const box=n.getBoundingClientRect();
+                    const l=box.left+n.clientLeft,t=box.top+n.clientTop;
+                    if(x&&(r.left<l||r.right>l+n.clientWidth)||
+                        y&&(r.top<t||r.bottom>t+n.clientHeight))return false;
+                }
+                return true;
+            }
+            function visible(el,place=placement(el),listing=true,label=false){
                 if(!place||el.closest(blocked)||el.getClientRects().length===0||place.path.some(confidential))return false;
                 const r=el.getBoundingClientRect();
                 if(r.width<=0||r.height<=0||invisible(getComputedStyle(el))||
                     el.checkVisibility&&!el.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}))return false;
-                return !place.roots.length||place.path.every(n=>!n.matches(blocked)&&!invisible(getComputedStyle(n)))&&
-                    exposed(el,r,place,true);
+                if (!place.path.every(n=>!n.matches(blocked)&&!invisible(getComputedStyle(n))))return false;
+                // DOM click() alone also fires on a button behind a modal.
+                // Use the visible part of an ordinary or shadow control. The
+                // page text remains readable. Scrolling is a separate grant.
+                const left=Math.max(0,r.left),top=Math.max(0,r.top);
+                const width=Math.min(innerWidth,r.right)-left,height=Math.min(innerHeight,r.bottom)-top;
+                if(width<=0)return false;
+                if(height<=0)return listing&&!place.roots.length&&reachable(r,place,el);
+                return exposed(el,{left,top,width,height},place,true,label);
             }
             function rendered(node,component,raw){
                 const start=raw.search(/\S/);
@@ -79,14 +123,15 @@ namespace LightSpace
                 // Even a host without an accessible shadowRoot may have unrendered
                 // light text. Never fall back to textContent if there is no layout.
                 range.setStart(node,start);
-                range.setEnd(node,Math.min(raw.length,start+2));
-                const r=range.getBoundingClientRect();
-                if(r.width<=0||r.height<=0)return false;
-                if(!component)return true;
                 const place=placement(node);
                 if(!place)return false;
-                const parent=place.path.find(n=>getComputedStyle(n).display!=='contents');
-                return !!parent&&exposed(parent,r,place,false);
+                if(component){
+                    range.setEnd(node,Math.min(raw.length,start+2));
+                    const parent=place.path.find(n=>getComputedStyle(n).display!=='contents');
+                    if(!parent||!exposed(parent,range.getBoundingClientRect(),place,false))return false;
+                }
+                range.setEnd(node,raw.trimEnd().length);
+                return reachable(range.getBoundingClientRect(),place);
             }
             function sensitive(el){
                 const mask=getComputedStyle(el).webkitTextSecurity;
@@ -145,7 +190,7 @@ namespace LightSpace
                 return {text:out.slice(0,limit).replace(/[\uD800-\uDBFF]$/,''),truncated};
             }
             function labelText(el){
-                return visible(el)?safeText(el,2048,128).text:'';
+                return visible(el,placement(el),true,true)?safeText(el,2048,128).text:'';
             }
             function info(el,place=placement(el)){
                 if(!(el instanceof HTMLElement)||el.shadowRoot||!visible(el,place)||el.matches(':disabled')||
@@ -153,6 +198,7 @@ namespace LightSpace
                 const tag=el.tagName,type=String(el.type||'').toLowerCase(),kind=(el.getAttribute('role')||'').toLowerCase();
                 if(el.matches('input,textarea,select')&&(el.readOnly||sensitive(el)))return null;
                 let action='invoke',role='button',value='',destination='',attr='',method='';
+                if(tag!=='SELECT'&&el.querySelector(nestedAction))return null;
                 if(tag==='A'){
                     const target=el.target||document.querySelector('base[target]')?.target;
                     if(!permit(el.href)||el.hasAttribute('download')||target&&target!=='_self')return null;
@@ -165,8 +211,7 @@ namespace LightSpace
                     role=type;value=type==='checkbox'&&el.indeterminate?'mixed':String(el.checked);
                 } else {
                     if(tag==='INPUT'&&!['button','submit'].includes(type))return null;
-                    if(tag==='OPTION'||tag==='LABEL'||place.path.some(n=>n.matches('a,label'))||
-                        el.querySelector('input,select,textarea,a[href]'))return null;
+                    if(tag==='OPTION'||tag==='LABEL'||place.path.some(n=>n.matches('a,label')))return null;
                     if((tag==='BUTTON'||tag==='INPUT')&&type==='submit'&&el.form){
                         const form=el.form,target=el.getAttribute('formtarget')||form.getAttribute('target')||
                             document.querySelector('base[target]')?.target;
@@ -218,7 +263,7 @@ namespace LightSpace
                 });
             }
         ";
-        private const string Scan = @"function(origins,offset) {" + CommonJs + @"
+        private const string Scan = @"function(origins,offset,scanId) {" + CommonJs + @"
             const controls=[], state=[], inside=[], outside=[];
             let clipped=false, visits=0, budget=2048;
             const selectors='input,button,textarea,select,a[href],[role=button],[role=checkbox],[role=radio],'+
@@ -236,13 +281,24 @@ namespace LightSpace
             function add(record,action,role,name,value,index){
                 const key=String(state.length);
                 state.push({record,action,index});
-                controls.push({key,action,role,name:clip(name,120),value:clip(value,200)});
+                const row={key,action,role,name:clip(name,120),value:clip(value,200)};
+                if(record.outside)row.requires_scroll=true;
+                controls.push(row);
             }
             function collect(group){
                 const groups=[];
                 for(const {el,x,path} of group){
                     if(state.length>=96||expired()){clipped=true;break;}
-                    const record={el,path,signature:JSON.stringify(x),rawValue:el.value,url:location.href,form:el.form};
+                    const record={el,path,signature:JSON.stringify(x),rawValue:el.value,url:location.href,
+                        form:el.form,outside:group===outside};
+                    // An off-screen hint is never actionable. Do not disclose
+                    // field values, inferred input labels, or dropdown entries
+                    // before scrolling and a fresh hit test.
+                    if(record.outside){
+                        if(x.role!=='select'||!el.multiple)
+                            add(record,x.action,x.role,el.tagName==='INPUT'&&x.name===el.value?x.role:x.name,'');
+                        continue;
+                    }
                     if(x.role!=='select'){
                         add(record,x.action,x.role,x.name,x.value);
                         continue;
@@ -260,7 +316,7 @@ namespace LightSpace
                     }
                     groups.push({record,name:x.name,available});
                 }
-                // Reserve space for visible choices before off-screen controls.
+                // Add individual choices after ordinary visible controls.
                 // Interleave dropdowns so one large list cannot consume every slot.
                 for(let n=0;groups.some(g=>n<g.available.length);n++){
                     for(const {record,name,available} of groups){
@@ -274,7 +330,7 @@ namespace LightSpace
             }
             collect(inside);
             collect(outside);
-            globalThis.__lightSpaceControls=state;
+            globalThis.__lightSpaceControls={state,scanId};
             const text=body.text;
             const start=Number(offset);
             if(start>text.length||start&&/[\uDC00-\uDFFF]/.test(text[start]||''))return JSON.stringify({error:true});
@@ -284,9 +340,11 @@ namespace LightSpace
                 nextOffset:next<text.length?next:null,truncated:body.truncated||clipped});
         }";
 
-        private const string Apply = @"async function(key,action,value,origins) {" + CommonJs + @"
-            const item=globalThis.__lightSpaceControls?.[key];
-            globalThis.__lightSpaceControls=[];
+        private const string Apply = @"async function(key,action,value,origins,scanId) {" + CommonJs + @"
+            const snapshot=globalThis.__lightSpaceControls;
+            globalThis.__lightSpaceControls=null;
+            if(!snapshot||snapshot.scanId!==scanId)return 'stale';
+            const item=snapshot.state[key];
             if(!item||item.action!==action)return 'stale';
             const {record,index}=item, {el,list}=record, x=info(el);
             const current=()=>{
@@ -294,7 +352,7 @@ namespace LightSpace
                 return !expired()&&place&&record.path.length===place.path.length&&
                     record.path.every((n,i)=>n===place.path[i])&&record.url===location.href&&
                     record.form===el.form&&!el.matches(':disabled')&&
-                    (!el.matches('input,textarea,select')||!sensitive(el))&&visible(el,place);
+                    !record.outside&&(!el.matches('input,textarea,select')||!sensitive(el))&&visible(el,place,false);
             };
             if(!x||!current()||record.signature!==JSON.stringify(x)||record.rawValue!==el.value||
                 list&&!sameOptions(list,el))return 'stale';
@@ -353,7 +411,15 @@ namespace LightSpace
             return verify(()=>el.value===expected&&!sensitive(el));
         }";
 
-        private const string ScrollFn = @"function(percent) {
+        private const string PrepareScroll = @"function(id) {
+            globalThis.__lightSpaceScroll={id,doc:document,url:location.href};
+            return 'ready';
+        }";
+
+        private const string ScrollFn = @"function(percent,id) {
+            const pending=globalThis.__lightSpaceScroll;
+            globalThis.__lightSpaceScroll=null;
+            if(!pending||pending.id!==id||pending.doc!==document||pending.url!==location.href)return 'stale';
             const h=Math.max(0,document.documentElement.scrollHeight-innerHeight);
             window.scrollTo({top:h*Number(percent)/100,behavior:'instant'});
             return String(h?Math.max(0,Math.min(100,Math.round(window.scrollY*100/h))):0);

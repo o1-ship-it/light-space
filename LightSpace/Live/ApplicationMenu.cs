@@ -39,7 +39,7 @@ namespace LightSpace
         {
             internal IntPtr Window, Main, Parent;
             internal uint Number, Position, State;
-            internal string Label, Title, Shortcut;
+            internal string Label, Title, Shortcut, WidgetTicket;
             internal readonly Stopwatch Age=Stopwatch.StartNew();
             internal bool Same(MenuCommand other)
             {
@@ -121,16 +121,59 @@ namespace LightSpace
             }
         }
 
+        private MenuCommand[] ReadWidgetCommands()
+        {
+            if (!application.QtWidgets || !ClientDrawing() || !IsWindowEnabled(window)) return new MenuCommand[0];
+            var title=TextOf(window,160);
+            var answer=ManagedFrames.WidgetMenu(desktop,window,application.PrimaryPid,null,null);
+            var reply=Wire.Decode(answer);
+            AgentProtocol.Keys(reply,"items");
+            var unique=new HashSet<string>();
+            var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var commands=Array.ConvertAll(AgentProtocol.Items(reply["items"],192),value=>{
+                var row=value as Map;
+                AgentProtocol.Keys(row,"ticket","label","hint","checked");
+                var token=AgentProtocol.Text(row["ticket"],32);
+                var caption=AgentProtocol.Text(row["label"],240);
+                var shortcut=AgentProtocol.Text(row["hint"],72);
+                AgentProtocol.Check(LiveCommon.IsId(token) && unique.Add(token) && names.Add(caption) &&
+                    !String.IsNullOrWhiteSpace(caption) && !caption.Any(Char.IsControl) &&
+                    Operation.ProgramText(caption,240) && !shortcut.Any(Char.IsControl));
+                return new MenuCommand {Window=window, WidgetTicket=token, Title=title, Label=caption,
+                    State=AgentProtocol.Flag(row["checked"]) ? 8u : 0u, Shortcut=MenuShortcut("x\t"+shortcut)};
+            });
+            Check();
+            if (!ClientDrawing() || !IsWindowEnabled(window) || TextOf(window,160)!=title)
+                throw new LiveFailure("menu");
+            return commands;
+        }
+
+        private void InvokeWidgetMenu(MenuCommand item)
+        {
+            Action validate=delegate {
+                Check();
+                if (readOnly || item.Window!=window || item.Age.ElapsedMilliseconds>60000 ||
+                    !application.QtWidgets || !ClientDrawing() || !IsWindowEnabled(window) ||
+                    TextOf(window,160)!=item.Title) throw new LiveFailure("menu");
+                Confirm();
+            };
+            validate();
+            var reply=ManagedFrames.WidgetMenu(desktop,window,application.PrimaryPid,item.WidgetTicket,validate);
+            if (reply=="stale") throw new LiveFailure("menu");
+            if (reply!="queued") throw new LiveFailure("result");
+        }
+
         private MenuCommand[] ReadCommands()
         {
             Check();
             if (readOnly) throw new LiveFailure("scope");
+            if (application.QtWidgets) return ReadWidgetCommands();
             var main=GetMenu(window);
             if(main==IntPtr.Zero || !IsWindowEnabled(window)) return new MenuCommand[0];
-            string title=TextOf(window,160);
+            string title=SelectionTitle(window);
             var list=new MenuSnapshot().Read(window,main,title);
             Check();
-            if (!IsWindowEnabled(window) || GetMenu(window)!=main || TextOf(window,160)!=title)
+            if (!IsWindowEnabled(window) || GetMenu(window)!=main || !SameWindowTitle(title))
                 throw new LiveFailure("menu");
             return list;
         }
@@ -152,6 +195,7 @@ namespace LightSpace
             menuTargets.Clear();
             Clear();
             Disarm();
+            if (item.WidgetTicket!=null) { InvokeWidgetMenu(item); return; }
             if (item.Age.ElapsedMilliseconds>60000 || !ReadCommands().Any(item.Same)) throw new LiveFailure("menu");
             Confirm();
             Check();
@@ -162,7 +206,8 @@ namespace LightSpace
             // After potentially slow title/structure reads and the last grant
             // check, recheck the leaf without a synchronous call to the app.
             var row=new MenuEntry {Size=(uint)Marshal.SizeOf(typeof(MenuEntry)),Mask=0x107};
-            if (item.Age.ElapsedMilliseconds>60000 || GetMenu(window)!=item.Main || !IsWindowEnabled(window) ||
+            if (!SameWindowTitle(item.Title) || item.Age.ElapsedMilliseconds>60000 ||
+                GetMenu(window)!=item.Main || !IsWindowEnabled(window) ||
                 !GetMenuItemInfo(item.Parent,item.Position,true,ref row) || row.Id!=item.Number ||
                 row.State!=item.State || row.Sub!=IntPtr.Zero || (row.Type & (0x800|0x100|4))!=0)
                 throw new LiveFailure("menu");

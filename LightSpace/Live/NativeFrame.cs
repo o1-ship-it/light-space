@@ -36,8 +36,7 @@ namespace LightSpace
                 !ClientToScreen(handle,ref origin)) return false;
             area=Rectangle.FromLTRB(bounds.Left,bounds.Top,bounds.Right,bounds.Bottom);
             clip=new Rectangle(origin.X-area.X,origin.Y-area.Y,client.Width,client.Height);
-            return area.Width>=20 && area.Height>=20 && area.Width<=4096 && area.Height<=4096 &&
-                area.Width*area.Height<=2200000 && clip.Width>=20 && clip.Height>=20 &&
+            return area.Width>=20 && area.Height>=20 && AgentProtocol.FitsFrame(area.Width,area.Height) && clip.Width>=20 && clip.Height>=20 &&
                 new Rectangle(Point.Empty,area.Size).Contains(clip);
         }
 

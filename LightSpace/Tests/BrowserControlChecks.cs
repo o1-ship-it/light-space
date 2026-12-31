@@ -191,7 +191,7 @@ namespace LightSpace
 
         private void ShadowChecks()
         {
-            // Real page-owned elements in a fresh offline Chromium document. No
+            // Real page-owned elements in a fresh offline document. No
             // shadow selectors, object handles or script source enter the MCP API.
             Script(@"function(){
                 document.body.innerHTML=`
@@ -329,40 +329,47 @@ namespace LightSpace
                 throw new InvalidOperationException("Unbounded component traversal");
         }
 
+        private static void ScrollChecks(WebSurface probe)
+        {
+            probe.Script(@"function(){
+                document.body.innerHTML='<div id=label>公开输入</div><input id=first aria-labelledby=label>'+
+                    '<input type=password value=secret><input type=file><input autocomplete=one-time-code>'+
+                    '<input hidden><button disabled>no</button><div style=""opacity:0""><button>no</button></div>'+
+                    '<select aria-label=城市><option value=ok>正常</option><optgroup disabled label=off>'+
+                    '<option value=blocked>禁用</option></optgroup></select>';
+                document.querySelector('#first').value='中'.repeat(230);
+                for(let i=0;i<180;i++){
+                    const b=document.createElement('button'); b.textContent='第'+i+'行';
+                    b.style.display='block';b.onclick=()=>b.textContent='已确认';document.body.appendChild(b);
+                }
+                return 'ok';
+            }");
+            var top = probe.Inspect(0);
+            var items = TestItems(top);
+            if (!Equals(top["truncated"], true) || items.Length != 96 ||
+                items.Count(c => Equals(c["action"], "set_text")) != 2 || items.Any(c => Equals(c["name"], "no")))
+                throw new InvalidOperationException("Private, disabled or invisible controls were returned");
+            TestControl(top,"城市 · 正常");
+            string first = TestControl(top, "公开输入");
+            // The initial 200 characters returned to the client do not change.
+            probe.Script("function(){document.querySelector('#first').value+='变动';return 'ok';}");
+            probe.MustRefuse(first, "stale");
+            probe.MustRefuse(TestControl(probe.Inspect(0), "城市"), "scope");
+            var cloned = TestControl(probe.Inspect(0), "公开输入");
+            probe.Script("function(){const x=document.querySelector('#first');x.replaceWith(x.cloneNode());return 'ok';}");
+            probe.MustRefuse(cloned, "stale");
+            var distant=TestItems(probe.Inspect(0)).First(r=>Equals(Wire.Field(r,"requires_scroll"),true));
+            probe.Cannot((string)distant["control_id"],"invoke","","requires_scroll");
+            if (probe.Scroll(100) < 98) throw new InvalidOperationException("No scrolling");
+            probe.Act(TestControl(probe.Inspect(0), "第179行"), "invoke", "");
+            TestControl(probe.Inspect(0), "已确认");
+        }
+
         internal static void CheckControls(string engine)
         {
             using (var probe = new WebSurface(engine, null, new string[0], null))
             {
-                probe.Script(@"function(){
-                    document.body.innerHTML='<div id=label>公开输入</div><input id=first aria-labelledby=label>'+
-                        '<input type=password value=secret><input type=file><input autocomplete=one-time-code>'+
-                        '<input hidden><button disabled>no</button><div style=""opacity:0""><button>no</button></div>'+
-                        '<select aria-label=城市><option value=ok>正常</option><optgroup disabled label=off>'+
-                        '<option value=blocked>禁用</option></optgroup></select>';
-                    document.querySelector('#first').value='中'.repeat(230);
-                    for(let i=0;i<180;i++){
-                        const b=document.createElement('button'); b.textContent='第'+i+'行';
-                        b.style.display='block';b.onclick=()=>b.textContent='已确认';document.body.appendChild(b);
-                    }
-                    return 'ok';
-                }");
-                var top = probe.Inspect(0);
-                var items = TestItems(top);
-                if (!Equals(top["truncated"], true) || items.Length != 96 ||
-                    items.Count(c => Equals(c["action"], "set_text")) != 2 || items.Any(c => Equals(c["name"], "no")))
-                    throw new InvalidOperationException("Private, disabled or invisible controls were returned");
-                TestControl(top,"城市 · 正常");
-                string first = TestControl(top, "公开输入");
-                // The initial 200 characters returned to the client do not change.
-                probe.Script("function(){document.querySelector('#first').value+='变动';return 'ok';}");
-                probe.MustRefuse(first, "stale");
-                probe.MustRefuse(TestControl(probe.Inspect(0), "城市"), "scope");
-                var cloned = TestControl(probe.Inspect(0), "公开输入");
-                probe.Script("function(){const x=document.querySelector('#first');x.replaceWith(x.cloneNode());return 'ok';}");
-                probe.MustRefuse(cloned, "stale");
-                if (probe.Scroll(100) < 98) throw new InvalidOperationException("No scrolling");
-                probe.Act(TestControl(probe.Inspect(0), "第179行"), "invoke", "");
-                TestControl(probe.Inspect(0), "已确认");
+                ScrollChecks(probe);
                 probe.FormChecks();
                 probe.ShadowChecks();
                 Console.WriteLine("PASS {0}: nested open roots, slots, labels, protected/occluded/closed content, stale IDs, composed events and depth cap",engine);

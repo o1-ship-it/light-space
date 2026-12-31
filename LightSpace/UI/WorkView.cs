@@ -77,6 +77,8 @@ namespace LightSpace
         private readonly ComboBox progress;
         private readonly FilesView files;
         internal readonly LabView Lab;
+        private readonly ActionButton review;
+        private readonly ProjectReviewView project;
         private readonly Canvas picture;
         private FrameViewer viewer;
         private Workspace task;
@@ -118,7 +120,7 @@ namespace LightSpace
             point = Ui.Button(this,"画面操作",delegate { SelectPoint(); },Tone.Normal);
             startPage = Ui.Button(this, "回起始页", delegate { Switch(0); });
             startPage.AccessibleDescription = "暂停已连接的助手，重新打开本次选定的起始页，页面未提交的内容可能丢失。";
-            keep = Ui.Button(this, "另存文本", delegate { if (task != null) host.SaveText("便笺", task.Title + "\r\n\r\n" + task.Body); }, Tone.Normal, Glyph.Save);
+            keep = Ui.Button(this, "另存文本", delegate { if (task!=null && task.CodeEditor) Inspect(true); else if (task!=null) host.SaveText("便笺", task.Title + "\r\n\r\n" + task.Body); }, Tone.Normal, Glyph.Save);
             prev = Ui.Button(this, "", delegate { Switch(-1); }, Tone.Normal, Glyph.Back);
             next = Ui.Button(this, "", delegate { Switch(1); }, Tone.Normal, Glyph.Next);
             prev.AccessibleName = "上一个";
@@ -137,6 +139,9 @@ namespace LightSpace
             };
             files = this.Add(new FilesView(host));
             Lab = this.Add(new LabView(host) { Visible = false });
+            project = this.Add(new ProjectReviewView(host));
+            review = Ui.Button(this,"审核程序",delegate { project.Open(); },Tone.Tint);
+            review.Visible=false;
             Resize += delegate { Arrange(); };
         }
 
@@ -160,6 +165,8 @@ namespace LightSpace
             picture.UpdateImage(null, null);
             files.Bind(value != null && value.Kind == SpaceKind.Files ? value : null);
             Lab.Bind(value != null && value.Lab != null ? value : null);
+            project.Bind(value != null && value.PythonProject ? value : null);
+            review.Visible=value != null && value.PythonProject;
             title.Visible = detail.Visible = value == null || value.Lab == null;
             if (value == null) { title.Text = detail.Text = meta.Text = page.Text = ""; return; }
             title.Text = value.Scope;
@@ -169,10 +176,11 @@ namespace LightSpace
             bool note = value.Kind == SpaceKind.Note, reader = value.Kind == SpaceKind.Reader, window = value.Kind == SpaceKind.Window;
             picture.Visible = meta.Visible = refresh.Visible = save.Visible = value.Kind != SpaceKind.Files && value.Lab == null;
             files.Visible = value.Kind == SpaceKind.Files;
-            edit.Visible = keep.Visible = note;
+            edit.Visible = note;
+            keep.Visible = note || value.CodeEditor;
             interact.Visible = value.IsLive;
             interact.Set((value.Available & Rights.Interact) != 0 ? "操作控件" : "读取控件");
-            overview.Visible = appCheck.Visible = appWindow.Visible = value.Kind == SpaceKind.Application;
+            overview.Visible = appCheck.Visible = appWindow.Visible = value.Kind == SpaceKind.Application && !value.CodeEditor;
             commands.Visible=(value.Available & Rights.Menu)!=0;
             keyboard.Visible=(value.Available & Rights.Keyboard)!=0;
             point.Visible = (value.Available & Rights.Pointer) != 0;
@@ -204,6 +212,8 @@ namespace LightSpace
             refresh.Place(w - gap - 208, 17, 87, 36);
             save.Place(w - gap - 112, 17, 112, 36);
             Lab.Place(gap, 12, w - 2 * gap, h - 24);
+            project.Place(gap,12,w - 2 * gap,h - 24);
+            review.Place(gap+238,h-53,114,36);
             files.Place(gap, 74, w - gap * 2, h - 74 - gap);
             int bottom = window ? 60 : 94;
             picture.Place(gap, 70, w - gap * 2, h - 70 - bottom);
@@ -257,6 +267,16 @@ namespace LightSpace
             if (t.Kind == SpaceKind.Files) { files.Sync(s, onScreen); return; }
             bool can = !local && !s.Busy && !s.Stopping && t.Valid;
             commands.Enabled = keyboard.Enabled = overview.Enabled = appCheck.Enabled = appWindow.Enabled = point.Enabled = edit.Enabled = keep.Enabled = watch.Enabled = refresh.Enabled = progress.Enabled = interact.Enabled = startPage.Enabled = can;
+            if (t.PythonProject)
+            {
+                project.Sync(s);
+                bool pending = t.Programs.Pending!=null;
+                bool executing = host.Controller.RunningProgram(t);
+                review.Set(pending ? "审核程序" : executing ? "查看运行" : "运行结果");
+                review.Style = pending ? Tone.Accent : Tone.Tint;
+                review.Enabled = !s.Stopping && !local && (pending || executing || t.LastProject!=null);
+                if (pending) keep.Enabled = interact.Enabled = false;
+            }
             verify.Enabled = can;
             prev.Enabled = can && t.Page > 1;
             next.Enabled = can && t.Page < t.PageCount;
@@ -287,10 +307,12 @@ namespace LightSpace
             if (picture.Cursor != cursor) picture.Cursor = cursor;
             meta.ForeColor = problem != null ? Ui.Red : Ui.Muted;
             string gap = Ui.L(meta.Width) < 610 ? "  ·  " : "    ·    ";
-            meta.Set(problem ?? (displayed == null ? (s.Busy ? "正在获取画面…" : "暂无可保存的画面") :
+            bool onDemand=t.IsLive || t.Kind==SpaceKind.Window;
+            meta.Set(problem ?? (displayed == null ? (s.Busy ? "正在处理…" :
+                onDemand ? "按需取图。点击「刷新」查看当前画面。" : "暂无可保存的画面") :
                 displayed.Source + gap + displayed.Quality + gap + displayed.Width + " × " + displayed.Height +
                 gap + displayed.At.ToLocalTime().ToString("HH:mm:ss") + gap + "点击画面放大"));
-            if (!can || !onScreen) return;
+            if (!can || !onScreen || project.Visible) return;
             // Allow a rapid sequence of MCP inspections and actions to finish before
             // competing with it for a local preview. Only the newest revision matters.
             if (t.IsLive && observedRevision != t.Revision)
@@ -298,8 +320,16 @@ namespace LightSpace
                 observedRevision = t.Revision;
                 autoDue = clock.ElapsedMilliseconds + 480;
             }
-            if (frame == null && requested != t.Revision && clock.ElapsedMilliseconds >= autoDue ||
-                watch.Checked && clock.ElapsedMilliseconds >= Math.Max(autoDue, due)) Take(true);
+            if (ShouldRefresh(onDemand,s.Paused,watch.Checked,
+                frame==null && requested!=t.Revision && clock.ElapsedMilliseconds>=autoDue,
+                clock.ElapsedMilliseconds>=Math.Max(autoDue,due))) Take(true);
+        }
+
+        // A task revision or newly opened management window is not a
+        // request for pixels. Only a local decision can enable observation.
+        internal static bool ShouldRefresh(bool onDemand,bool paused,bool watch,bool changed,bool due)
+        {
+            return !paused && (onDemand ? watch && due : changed);
         }
 
         internal void Enlarge()
@@ -512,7 +542,7 @@ namespace LightSpace
             }
         }
 
-        private async void Inspect()
+        private async void Inspect(bool exportDocument=false)
         {
             var t = task;
             if (t == null || !t.IsLive || local) return;
@@ -524,6 +554,12 @@ namespace LightSpace
                 System.Collections.Generic.Dictionary<string, object> snapshot = null;
                 await Task.Run(() => host.Controller.Local(t, x => snapshot = x.Inspect(0), "本机读取控件清单"));
                 if (IsDisposed || t != task) return;
+                if (exportDocument)
+                {
+                    if (t.CodeEditor && t.Valid && Equals(snapshot["truncated"],false))
+                        host.SaveText("LightSpace",(string)snapshot["text"]);
+                    return;
+                }
                 using (var sheet = new ControlDialog(snapshot))
                 {
                     if (sheet.ShowDialog(host) != DialogResult.OK || task != t || !t.Valid) return;
@@ -537,6 +573,12 @@ namespace LightSpace
             {
                 if (!IsDisposed && t == task) { local = false; host.Sync(); }
             }
+        }
+
+        internal void ShowReview()
+        {
+            if (task!=null && task.PythonProject && task.Programs.Pending!=null) project.Open();
+            else if (task!=null && task.Lab!=null && task.Lab.Pending!=null) Lab.ShowReview();
         }
 
         private void EditNote()

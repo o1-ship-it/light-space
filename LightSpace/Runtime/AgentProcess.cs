@@ -14,6 +14,10 @@ namespace LightSpace
     {
         private SafeFileHandle job, process;
         private bool enrolled;
+#if LIGHTSPACE_CHECKS
+        // The optional diagnostic is compiled into the QA manager only.
+        private IDisposable lifetime;
+#endif
         private int disposed;
         internal uint Pid { get; private set; }
         internal bool Alive
@@ -95,6 +99,10 @@ namespace LightSpace
                 bool contained;
                 Require(IsProcessInJob(process, job, out contained));
                 if (!contained) throw new InvalidOperationException("独立进程未加入本次任务。");
+#if LIGHTSPACE_CHECKS
+                if (Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_LIFETIME")=="1")
+                    lifetime=new UsageSample.ForegroundCheck(job);
+#endif
             }
             catch { Dispose(); throw; }
         }
@@ -160,11 +168,33 @@ namespace LightSpace
             }
             finally
             {
-                if (job != null) job.Dispose();
-                if (process != null) process.Dispose();
+                try
+                {
+#if LIGHTSPACE_CHECKS
+                    if (lifetime!=null)
+                    {
+                        lifetime.Dispose();
+                        Limits peak;
+                        Accounting state;
+                        Require(ReadLimits(job,9,out peak,Marshal.SizeOf(typeof(Limits)),IntPtr.Zero));
+                        Require(QueryInformationJobObject(job,1,out state,Marshal.SizeOf(typeof(Accounting)),IntPtr.Zero));
+                        Console.WriteLine("Job totals: processes {0}, remaining {1}, peak committed bytes {2}, CPU ms {3}",
+                            state.Total,state.Active,peak.PeakJob.ToUInt64(),(state.TotalUser+state.TotalKernel)/10000);
+                    }
+#endif
+                }
+                finally
+                {
+                    if (job != null) job.Dispose();
+                    if (process != null) process.Dispose();
+                }
             }
         }
 
+#if LIGHTSPACE_CHECKS
+        [DllImport("kernel32.dll",EntryPoint="QueryInformationJobObject",SetLastError=true)]
+        private static extern bool ReadLimits(SafeFileHandle job,int type,out Limits limits,int size,IntPtr used);
+#endif
         [StructLayout(LayoutKind.Sequential)]
         private struct Limits
         {

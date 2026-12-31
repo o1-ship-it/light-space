@@ -9,7 +9,7 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace LightSpace
 {
-    internal static class PermissionTests
+    internal static partial class PermissionTests
     {
         private static void Check(bool ok, string why) { if (!ok) throw new Exception(why); }
 
@@ -46,7 +46,7 @@ namespace LightSpace
                 var expected = new[] { "request_access", "get_workspace_status", "list_workspaces", "list_authorized_resources",
                     "list_windows", "capture_window", "list_app_windows", "select_app_window", "app_pointer", "list_key_targets", "app_key", "list_app_commands", "invoke_app_command", "capture_app_overview", "capture_workspace", "read_note", "update_note", "list_files",
                     "read_file", "write_output", "list_pages", "open_page", "read_page", "scroll_page",
-                    "inspect_controls", "invoke_control", "set_control_text", "read_lab_input", "submit_program", "get_run_result",
+                    "inspect_controls", "press_app_control", "invoke_control", "set_control_text", "read_lab_input", "submit_program", "get_run_result",
                     "create_report", "pause_workspace", "revoke_permission", "stop_workspace" };
                 var tools = (object[])client.Call("tools/list", new { })["tools"];
                 Check(client.ToolCount == expected.Length && tools.Length == expected.Length &&
@@ -61,7 +61,7 @@ namespace LightSpace
                 }
                 Check(Equals(client.Tool("get_workspace_status", new { })["state"], "disconnected"), "Invalid access connected");
             }
-            Console.WriteLine("PASS: 34 named tools, framing, no task, no raw commands or unrecognized parameters");
+            Console.WriteLine("PASS: 35 named tools, framing, no task, no raw commands or unrecognized parameters");
         }
 
         private static void RevokeAtChangeDeadline()
@@ -191,7 +191,7 @@ namespace LightSpace
             return 0;
         }
 
-        private static void BrowserRoutes()
+        internal static void BrowserRoutes()
         {
             Check(BrowserOffer.SuggestedPort("8888","http://127.0.0.1:7890",null,p=>p==7890)=="7890" &&
                 BrowserOffer.SuggestedPort("8888",null,null,p=>p==8888)=="8888" &&
@@ -230,6 +230,48 @@ namespace LightSpace
                 agentStart.UseAgent && agentStart.Engine=="firefox" && agentStart.PublicHttps &&
                 agentRequest.MatchesBrowser(agentStart) && !agentRequest.MatchesBrowser(approved) &&
                 !proposalAcross.MatchesBrowser(agentStart),"Independent cross-site offer mismatch");
+            var visible=new Map(isolated) {{"browser_engine",BrowserEngines.WindowedFirefox}};
+            var windowRequest=new Proposal(visible);
+            var windowOffer=BrowserOffer.From(windowRequest);
+            var windowStart=windowOffer.Launch(windowRequest);
+            Check(Operation.Valid("request_access",visible) && windowOffer.Name=="Firefox 窗口版" &&
+                windowStart.UseAgent && windowStart.Engine==BrowserEngines.WindowedFirefox &&
+                windowRequest.MatchesBrowser(windowStart) && !agentRequest.MatchesBrowser(windowStart) &&
+                !windowRequest.MatchesBrowser(agentStart) && !windowRequest.MatchesBrowser(approved),
+                "Windowed engine or identity mismatch");
+            foreach(var key in new[]{"execution_mode","prepare","require_agent","start_url"})
+            {
+                var missing=new Map(visible);
+                missing.Remove(key);
+                Check(!Operation.Valid("request_access",missing),"Windowed Firefox missing "+key);
+            }
+            visible["execution_mode"]="current_user";
+            visible["require_agent"]=false;
+            Check(!Operation.Valid("request_access",visible) && BrowserOffer.From(new Proposal(visible))==null,
+                "Current user accepted for windowed Firefox");
+            var shell=new Map(isolated) {{"browser_engine","chromium_shell"}};
+            var shellRequest=new Proposal(shell);
+            var shellOffer=BrowserOffer.From(shellRequest);
+            var shellStart=shellOffer.Launch(shellRequest);
+            Check(Operation.Valid("request_access",shell) && shellStart.Engine=="chromium_shell" &&
+                shellStart.UseAgent && !shellOffer.Verification && shellStart.PublicHttps &&
+                shellRequest.MatchesBrowser(shellStart) && !agentRequest.MatchesBrowser(shellStart) &&
+                !shellRequest.MatchesBrowser(approved) && !shellRequest.MatchesBrowser(agentStart),"Shell scope mismatch");
+            bool substitution=false;
+            try { shellOffer.Launch(agentRequest); }
+            catch (InvalidOperationException) { substitution=true; }
+            Check(substitution,"Unexpected Firefox to Shell substitution");
+            foreach (var required in new[]{"execution_mode","prepare","require_agent","start_url"})
+            {
+                var missing=new Map(shell);
+                missing.Remove(required);
+                Check(!Operation.Valid("request_access",missing),"Shell accepted missing "+required);
+            }
+            shell["execution_mode"]="current_user";
+            shell["require_agent"]=false;
+            Check(!Operation.Valid("request_access",shell) && BrowserOffer.From(new Proposal(shell))==null,
+                "Same-account Shell accepted");
+            Console.WriteLine("PASS independent Chromium Shell proposal, identity, scope, no engine fallback");
             isolated["browser_engine"]="edge";
             Check(!Operation.Valid("request_access",isolated),"Independent Edge substitution");
             isolated.Remove("browser_engine");
@@ -273,6 +315,12 @@ namespace LightSpace
             Check(!Operation.Valid("request_access",args),"Engine without origin");
             var origin=new[]{"https://www.baidu.com/"};
             var challenge="https://bioc-static.cdn.bcebos.com/pages/ds_svcp.html?test=1";
+            foreach (bool nested in new[]{false,true})
+            foreach (bool failed in new[]{false,true})
+                Check(WebSurface.ChallengeFailure(false,true,nested,failed)=="verification_unavailable" &&
+                    WebSurface.ChallengeFailure(false,false,nested,failed)=="verification_scope" &&
+                    WebSurface.ChallengeFailure(true,true,nested,failed)==(failed?"navigation":nested?"scope":"verification_required"),
+                    "Incorrect verification failure classification");
             Check(VerificationScope.Supports(new[]{"https://www.baidu.com"}) &&
                 VerificationScope.Supports(new[]{"https://WWW.BAIDU.COM/"}) &&
                 !VerificationScope.Supports(new[]{"https://www.baidu.com/other"}) &&
@@ -391,9 +439,9 @@ namespace LightSpace
 
         // Explicit opt-in online integration test. The approval is simulated on a
         // dedicated test pipe. Only follow the example site's link to IANA.
-        internal static int PublicBrowser(bool agent=false)
+        internal static int PublicBrowser(bool agent=false,bool shell=false)
         {
-            if (agent) RevokeFirefoxLaunch();
+            if (agent && !shell) RevokeFirefoxLaunch();
             using(var owner=new Coordinator())
             using(var server=new AccessServer(owner))
             {
@@ -407,6 +455,7 @@ namespace LightSpace
                     if (!agent) args["browser_engine"]="edge";
                     else
                     {
+                        if (shell) args["browser_engine"]="chromium_shell";
                         args["permissions"]=new[]{"read","interact"};
                         args.Remove("one_frame");
                     }
@@ -422,7 +471,7 @@ namespace LightSpace
                         Check(Equals(status["state"],"connected") && Equals(status["network_scope"],"public_https") &&
                             Equals(status["executionMode"],agent?"independent":"current_user") &&
                             Equals(status["executionIdentity"],agent?"light_space_agent":"current_user") &&
-                            Equals(status["engine"],agent?"firefox":"edge"),"Mismatch");
+                            Equals(status["engine"],shell?"chromium_shell":agent?"firefox":"edge"),"Mismatch");
                         var id=(string)status["workspace_id"];
                         var read=new {workspace_id=id,offset=0};
                         var first=client.Tool("inspect_controls",read);
@@ -467,8 +516,256 @@ namespace LightSpace
             return 0;
         }
 
+        private static void CodeViewChecks()
+        {
+            const string title="[Extension Development Host] LightSpace.txt - Visual Studio Code";
+            const string url="vscode-file://vscode-app/c:/Code/resources/app/out/vs/code/electron-browser/workbench/workbench.html";
+            string token=Guid.NewGuid().ToString("N");
+            Func<string,string,string,Map> row=(type,path,caption)=>new Map{
+                {"type",type},{"url",path},{"title",caption},{"targetId",token}};
+            var good=row("page",url,title);
+            Check(CodeView.VacantTitle("[Extension Development Host] Visual Studio Code") &&
+                !CodeView.VacantTitle(title) && !CodeView.VacantTitle("Other Visual Studio Code"),
+                "Vacant workbench title");
+            Check(CodeView.SelectPage(new[]{good},title,CodeDocument.FileName,"C:/Code")==token,
+                "Expected workbench installation");
+            try
+            {
+                CodeView.SelectPage(new[]{good},title,CodeDocument.FileName,"C:/Other");
+                throw new InvalidOperationException("Accepted another installation");
+            }
+            catch(LiveFailure ex) { if (ex.Code!="code_inactive") throw; }
+            Check(CodeView.SelectPage(new[]{row("worker","worker:",""),good},title)==token,"Workbench binding");
+            foreach(var group in new[]{
+                new[]{good,good},new[]{good,row("page","about:blank","")},new[]{row("page",url,"wrong window")},
+                new[]{row("page",url+"?name=LightSpace.txt",title)},new[]{row("page","https://example.org/",title)},
+                new[]{row("page",url,"other LightSpace.txt - Visual Studio Code")},
+                new[]{row("page",url,"LightSpace.txt - Untitled")},
+                new[]{row("page",url,"OtherLightSpace.txt - Visual Studio Code")},new[]{row("worker",url,title)}})
+            {
+                try { CodeView.SelectPage(group,(string)group[0]["title"]=="wrong window"?title:(string)group[0]["title"]);
+                      throw new InvalidOperationException("Accepted ambiguous or unrelated target"); }
+                catch(LiveFailure ex) { if(ex.Code!="code_inactive") throw; }
+            }
+            using(var uniform=new System.Drawing.Bitmap(500,250))
+            using(var output=new MemoryStream())
+            {
+                using(var g=System.Drawing.Graphics.FromImage(uniform))g.Clear(System.Drawing.Color.Black);
+                uniform.Save(output,System.Drawing.Imaging.ImageFormat.Png);
+                var data=output.ToArray();
+                try { using(CodeView.Decode(data)) throw new InvalidOperationException("Uniform renderer frame accepted"); }
+                catch(LiveFailure ex) { if(ex.Code!="code_pixels") throw; }
+                data[16]=127;
+                try { using(CodeView.Decode(data)) throw new InvalidOperationException("Oversize header accepted"); }
+                catch(LiveFailure ex) { if(ex.Code!="frame_size") throw; }
+            }
+            Console.WriteLine("PASS wrong and duplicate pages, foreign workbench, all-black image and oversized PNG refused");
+        }
+
+        private static byte[] CodeImage(Client client,string id,string name)
+        {
+            var shot=client.Raw("capture_workspace",new {workspace_id=id});
+            if(Equals(Wire.Field(shot,"isError"),true))throw new InvalidOperationException(Text(shot));
+            var items=(object[])shot["content"];
+            var info=Wire.Decode((string)((Map)items[0])["text"]);
+            var image=(Map)items[1];
+            Check(items.Length==2 && Equals(image["type"],"image") && Equals(image["mimeType"],"image/png") &&
+                Equals(info["quality"],"VS Code · 临时文档工作台") && !info.ContainsKey("frame_id"),"Unexpected editor access");
+            var bytes=AgentProtocol.Bytes(image["data"],8*1024*1024);
+            using(var validated=CodeView.Decode(bytes))
+                Check(Equals(info["width"],validated.Width) && Equals(info["height"],validated.Height),"Wrong frame dimensions");
+            File.WriteAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Code-"+name+".png"),bytes);
+            Console.WriteLine("VS Code frame "+name+" "+info["width"]+"x"+info["height"]);
+            return bytes;
+        }
+
+        internal static int CodeTask()
+        {
+            CodeViewChecks();
+            string path=Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_CODE");
+            string digest=Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_CODE_SHA256");
+            Check(CodeDocument.IsCode(path) && !ApplicationChannel.Running(path),"Need a dedicated idle VS Code");
+            using(var file=File.OpenRead(ApplicationChannel.CheckProgram(path)))
+                Check(ApplicationJob.Digest(file)==digest,"Unexpected VS Code image");
+            using(var owner=new Coordinator())
+            using(var server=new AccessServer(owner))
+            using(var client=new Client())
+            {
+                Check(SpinWait.SpinUntil(()=>server.Available,3000),"Unavailable pipe");
+                var pending=client.Tool("request_access",new {mode="application",execution_mode="independent",
+                    require_agent=true,prepare=true,app_name="实验编辑器",permissions=new[]{"read"},
+                    duration_minutes=3,purpose="核对临时文档"});
+                var entry=new AppEntry("实验编辑器",path,digest);
+                var options=entry.Launch(owner.State().Request);
+                owner.Start(options,(string)pending["code"]);
+                var space=owner.State().Space;
+                var status=client.Tool("get_workspace_status",new {mode="application"});
+                Check(Equals(status["executionIdentity"],"light_space_agent") &&
+                    Equals(status["workspace_id"],space.Id),"Wrong account");
+                var channel=Field<AgentChannel>(Field<ILiveSurface>(space,"live"),"channel");
+                var folder=Field<AgentFolder>(channel,"folder");
+                var target=Path.Combine(folder.Home,CodeDocument.FileName);
+                var id=space.Id;
+                using(var watch=new UsageSample.ForegroundCheck(space))
+                {
+                    Func<Map> inspect=()=>client.Tool("inspect_controls",new {workspace_id=id,offset=0});
+                    Func<Map,string,string> control=(snapshot,action)=>(string)((object[])snapshot["controls"]).Cast<Map>()
+                        .Single(item=>Equals(item["action"],action))["control_id"];
+                    var titles=Wire.Encode(client.Tool("list_app_windows",new{workspace_id=id}));
+                    Console.WriteLine("Connected, task windows: "+titles.Substring(0,Math.Min(350,titles.Length)));
+                    var page=inspect();
+                    Check(Equals(page["text"],""),"Expected empty temporary document");
+                    Reject(client.Raw("capture_workspace",new {workspace_id=id}),"not_granted");
+                    Reject(client.Raw("set_control_text",new {workspace_id=id,control_id=control(page,"set_text"),
+                        value="not granted"}),"not_granted");
+                    var more=client.Tool("request_access",new {workspace_id=id,mode="application",
+                        execution_mode="independent",require_agent=true,permissions=new[]{"read","interact","view"},
+                        one_frame=true,duration_minutes=2,purpose="编辑保存并重开临时文档"});
+                    owner.Authorize((string)more["code"],Rights.Read|Rights.Interact|Rights.View,true);
+                    var baseline=CodeImage(client,id,"empty");
+                    Reject(client.Raw("capture_workspace",new {workspace_id=id}),"not_granted");
+                    string saved="";
+                    foreach(string value in new[]{"报告草稿：21 + 34 = 待计算","报告终稿：21 + 34 = 55\n核对完成"})
+                    {
+                        Console.WriteLine("Inspect for edit");
+                        string field=control(inspect(),"set_text");
+                        client.Tool("set_control_text",new {workspace_id=id,control_id=field,value});
+                        page=inspect();
+                        Check(Equals(page["text"],value) && File.ReadAllText(target)==saved,"Dirty readback");
+                        client.Tool("invoke_control",new {workspace_id=id,control_id=control(page,"invoke")});
+                        page=inspect();
+                        Check(File.ReadAllText(target)==value && page["title"].ToString().Contains("已保存"),"Save");
+                        Console.WriteLine("Saved, reopening");
+                        client.Tool("invoke_control",new {workspace_id=id,control_id=control(page,"invoke")});
+                        Check(Equals(inspect()["text"],value) && File.ReadAllText(target)==value,"Reopen");
+                        saved=value;
+                        Console.WriteLine("Confirmed reopened file on disk");
+                    }
+                    Console.WriteLine("PASS real VS Code: read-only denial, upgrade, two edit/save/reopen cycles and disk check");
+                    var addView=client.Tool("request_access",new {workspace_id=id,mode="application",
+                        execution_mode="independent",require_agent=true,permissions=new[]{"read","interact","view"},
+                        one_frame=false,duration_minutes=1,purpose="核对临时报告的工作台画面"});
+                    owner.Authorize((string)addView["code"],Rights.Read|Rights.Interact|Rights.View,false);
+                    Thread.Sleep(1200);
+                    var final=CodeImage(client,id,"result");
+                    Check(!baseline.SequenceEqual(final),"Repeated editor frame");
+                    using(var first=CodeView.Decode(baseline))
+                    using(var last=CodeView.Decode(final))
+                    {
+                        Check(first.Size==last.Size,"Changed viewport during this test");
+                        int changes=0;
+                        for(int y=first.Height/14;y<first.Height/4;y++)
+                        for(int x=first.Width/12;x<first.Width/2;x++)
+                            if(first.GetPixel(x,y)!=last.GetPixel(x,y)) changes++;
+                        Check(changes>140,"No visible document change in the editor area");
+                        Console.WriteLine("Changed pixels inside document region: "+changes);
+                    }
+                    client.Tool("revoke_permission",new {workspace_id=id,permission="view"});
+                    Reject(client.Raw("capture_workspace",new {workspace_id=id}),"not_granted");
+                    Console.WriteLine("PASS editor frames through stdio, single capture consumed, additional view and revocation");
+                    // Pause at the second worker confirmation over the actual MCP channel.
+                    Func<string> pauseClosed=()=>{
+                        string token=control(inspect(),"invoke");
+                        int count=0;
+                        owner.TestBoundary=step=>{
+                            if (step=="permit_invoke_control" && ++count==2) owner.Pause(true);
+                        };
+                        try
+                        {
+                            Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=token}),"partial");
+                            Check(count==2 && owner.State().Paused && File.ReadAllText(target)==saved,
+                                "Reopen was not cancelled");
+                            Check(!Wire.Encode(space.AppWindows()).Contains(CodeDocument.FileName),"Unexpected tab");
+                        }
+                        finally { owner.TestBoundary=null; owner.Pause(false); }
+                        return token;
+                    };
+                    string reopen=pauseClosed();
+                    Console.WriteLine("PASS pause after tab close prevents reopen, persisted bytes intact");
+                    Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=reopen}),"inspect_required");
+                    var recovery=inspect();
+                    Check(((object[])recovery["controls"]).Length==1 &&
+                        Equals(recovery["text"],saved) && Wire.Encode(recovery).Contains("恢复 LightSpace.txt 标签页"),
+                        "Missing recovery control");
+                    client.Tool("revoke_permission",new {workspace_id=id,permission="interact"});
+                    var limited=inspect();
+                    Reject(client.Raw("invoke_control",new {workspace_id=id,
+                        control_id=control(limited,"invoke")}),"not_granted");
+                    Check(!Wire.Encode(space.AppWindows()).Contains(CodeDocument.FileName),"Read triggered recovery");
+                    var restoreGrant=client.Tool("request_access",new {workspace_id=id,mode="application",
+                        execution_mode="independent",require_agent=true,permissions=new[]{"read","interact"},
+                        duration_minutes=1,purpose="恢复已核对的临时标签页"});
+                    owner.Authorize((string)restoreGrant["code"],Rights.Read|Rights.Interact,false);
+                    Reject(client.Raw("invoke_control",new {workspace_id=id,
+                        control_id=control(limited,"invoke")}),"inspect_required");
+                    string expired=control(inspect(),"invoke");
+                    inspect();
+                    Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=expired}),"stale");
+                    client.Tool("invoke_control",new {workspace_id=id,control_id=control(inspect(),"invoke")});
+                    var revived=inspect();
+                    Check(((object[])revived["controls"]).Length==2 && Equals(revived["text"],saved) &&
+                        File.ReadAllText(target)==saved,"Unverified restoration");
+                    Console.WriteLine("PASS read-only and old control denied, new grant and fresh ID restored exact bytes");
+                    pauseClosed();
+                    string pendingId=control(inspect(),"invoke");
+                    // Only mutate the disposable synthetic document. An already
+                    // issued recovery ticket must not open a different document.
+                    File.WriteAllText(target,"changed during pause",new System.Text.UTF8Encoding(false));
+                    Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=pendingId}),"code_verify");
+                    Reject(client.Raw("inspect_controls",new {workspace_id=id,offset=0}),"code_verify");
+                    Check(File.ReadAllText(target)=="changed during pause" &&
+                        !Wire.Encode(space.AppWindows()).Contains(CodeDocument.FileName),"Changed document opened");
+                    Console.WriteLine("PASS recovery refused disk changes both before and after issuing an ID");
+                }
+                client.Tool("revoke_permission",new {workspace_id=id,permission="all"});
+                var blocked=client.Raw("inspect_controls",new {workspace_id=id,offset=0});
+                Check(Equals(Wire.Field(blocked,"isError"),true),"Unexpected read after release");
+                Console.WriteLine("PASS denied read after release, testing explicit stop separately");
+                owner.Stop("VS Code test");
+                Check(!owner.State().CleanupFailed && !Directory.Exists(folder.Root),"Workspace cleanup");
+                Console.WriteLine("PASS task directory disposed");
+            }
+            return 0;
+        }
+
         private static void ModePolicy()
         {
+            foreach(string variant in new[]{"parent","sibling","duplicate","missing","sameLabel","miss"})
+            {
+                var proof=new NativeSurface.PressProof();
+                proof.Observe(false,false,true,variant!="sibling");
+                if (variant!="missing") proof.Observe(true,true,variant!="miss",false);
+                if (variant=="duplicate") proof.Observe(true,true,true,false);
+                if (variant=="sameLabel") proof.Observe(true,false,false,false);
+                Check(proof.Unique==(variant=="parent"),"Control ambiguity: "+variant);
+            }
+            long hz=System.Diagnostics.Stopwatch.Frequency;
+            Check(NativeSurface.PressFresh(hz,31*hz-hz/5,31*hz) &&
+                !NativeSurface.PressFresh(hz,31*hz,31*hz+1) &&
+                !NativeSurface.PressFresh(hz,hz,hz+hz/5+1) &&
+                !NativeSurface.PressFresh(hz,2*hz,2*hz-1),"Independent press deadlines");
+            Console.WriteLine("PASS press deadlines: exact boundary, expired ID, delayed approval, reversed clock");
+            Console.WriteLine("PASS press eligibility: ancestor, overlay, duplicate, missing, same label and miss");
+            var press=new Map {{"mode","application"},{"execution_mode","independent"},{"require_agent",true},
+                {"prepare",true},{"purpose","切换工具"},{"duration_minutes",2},{"permissions",new object[]{"read","interact","press"}}};
+            Check(Operation.Valid("request_access",press),"Independent Qt press rejected");
+            foreach(string missing in new[]{"execution_mode","require_agent"})
+            {
+                var invalid=new Map(press);
+                invalid.Remove(missing);
+                Check(!Operation.Valid("request_access",invalid),"Missing identity for press");
+            }
+            var webOnly=new Map(press);
+            webOnly["mode"]="browser";
+            var noAction=new Map(press);
+            noAction["permissions"]=new object[]{"read","press"};
+            var personal=new Map(press);
+            personal["execution_mode"]="current_user";
+            personal["require_agent"]=false;
+            Check(!Operation.Valid("request_access",webOnly) && !Operation.Valid("request_access",noAction) &&
+                !Operation.Valid("request_access",personal) &&
+                !Operation.Valid("press_app_control",new Map {{"workspace_id","test"},{"control_id",Guid.NewGuid().ToString("N")},{"x",4}}),
+                "Unexpected Qt press route");
             foreach (string mode in new[]{"window","browser","application","files","lab"})
             foreach (string route in new[]{"independent","current_user","shared_window","unknown","",null})
             foreach (bool agent in new[]{true,false})

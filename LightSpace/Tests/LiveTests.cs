@@ -70,7 +70,7 @@ namespace LightSpace
 
         private static Options Web(string engine)
         {
-            return new Options { Kind = SpaceKind.Browser, Engine = engine, UseAgent = engine == "firefox" };
+            return new Options { Kind = SpaceKind.Browser, Engine = engine, UseAgent = BrowserEngines.Independent(engine) };
         }
 
         private static void CheckMarker(byte[] bytes, int expected)
@@ -178,10 +178,12 @@ namespace LightSpace
             string mode = browser ? "browser" : "application";
             string trace = options.Engine ?? Path.GetFileNameWithoutExtension(options.Program);
             bool custom = trace == "FixtureControls";
+            bool windowed = trace == BrowserEngines.WindowedFirefox;
 #if WINDOWED_FIREFOX
-            if (browser && options.UseAgent && trace == "firefox")
-                Console.WriteLine("Windowed Firefox on private station: required moz:headless=false, job PID and browser client >=640x400. Page pixels via BiDi.");
+            windowed |= trace == "firefox";
 #endif
+            if (browser && options.UseAgent && windowed)
+                Console.WriteLine("Windowed Firefox on private station: required moz:headless=false, job PID and browser client >=640x400. Page pixels via BiDi.");
             var basic = Rights.Read | Rights.View | Rights.Stop;
             var full = basic | (font ? Rights.None : Rights.Interact) | (browser ? Rights.Navigate : Rights.None);
             var space = owner.State().Space;
@@ -197,7 +199,7 @@ namespace LightSpace
                     }
                     var request = client.Tool("request_access", new { mode, purpose = "只操作本次合成测试内容", permissions = Coordinator.Names(full),
                         duration_minutes = 2, require_agent = options.UseAgent, one_frame = false });
-                    Expect(!request.ContainsKey("workspace_id") && client.ToolCount == 34, "Early grant or wrong client");
+                    Expect(!request.ContainsKey("workspace_id") && client.ToolCount == 35, "Early grant or wrong client");
                     string code = (string)request["code"];
                     Denied(client.Raw("inspect_controls", new { workspace_id = "unknown", offset = 0 }), "awaiting_approval");
                     owner.Authorize(code, Rights.View, true);
@@ -369,6 +371,8 @@ namespace LightSpace
             }
             foreach (var data in new[] { new Options {Kind = SpaceKind.Application, UseAgent = true, Program = ApplicationChannel.Demo, Engine = "chrome"},
                 new Options {Kind = SpaceKind.Browser, UseAgent = true, Engine = "chrome"}, Web("not-a-browser"),
+                new Options {Kind = SpaceKind.Browser, UseAgent = false, Engine = BrowserEngines.WindowedFirefox},
+                new Options {Kind = SpaceKind.Browser, UseAgent = false, Engine = "chromium_shell"},
                 new Options {Kind = SpaceKind.Browser, UseAgent = false, Engine = "firefox"} })
             {
                 bool denied = false;
@@ -420,8 +424,9 @@ namespace LightSpace
             finally { owner.Stop("结束在线测试"); }
         }
 
-        internal static int Run(bool agent, bool docs, bool proxy, bool browsersOnly=false)
+        internal static int Run(bool agent, bool docs, bool proxy, bool browsersOnly=false, bool shellOnly=false, bool windowedOnly=false)
         {
+            if (shellOnly || windowedOnly) PermissionTests.BrowserRoutes();
             Validation();
             string evidence = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Live-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(evidence);
@@ -434,12 +439,12 @@ namespace LightSpace
                     foreach (string name in new[] { ApplicationChannel.Demo, ApplicationChannel.CharacterMap, ApplicationChannel.FontSample,
                         Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "FixtureControls.exe") })
                         RunTask(owner, new Options {Kind = SpaceKind.Application, Program = name}, evidence);
-                foreach (string engine in agent ? new[] {"firefox"} : new[] {"edge","chrome"})
+                foreach (string engine in windowedOnly ? new[] { BrowserEngines.WindowedFirefox } : shellOnly ? new[] {"chromium_shell"} : agent ? new[] {"firefox"} : new[] {"edge","chrome"})
                 {
                     try
                     {
                         if (engine == "chrome" && !File.Exists(EdgeProcess.ChromeExecutable)) throw new FileNotFoundException();
-                        if (engine == "firefox" && !File.Exists(FirefoxTransport.Installed)) throw new FileNotFoundException();
+                        if (BrowserEngines.Firefox(engine) && !File.Exists(FirefoxTransport.Installed)) throw new FileNotFoundException();
                     }
                     catch (Exception error)
                     {
@@ -450,7 +455,11 @@ namespace LightSpace
                     if (docs) Docs(owner, engine, proxy);
                     else
                     {
-                        RunTask(owner, Web(engine), evidence);
+                        try { RunTask(owner, Web(engine), evidence); }
+                        catch (LiveFailure ex) { Console.WriteLine("Browser failure: "+ex.Code); throw; }
+#if LIGHTSPACE_BROWSER_CHECKS
+                        Console.WriteLine("PASS private duplicate DOM and shadow buttons, overlays, stale frames, document changes, offscreen controls and form regressions");
+#endif
                         if (!agent) WebSurface.CheckControls(engine);
                     }
                 }

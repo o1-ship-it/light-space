@@ -22,7 +22,8 @@ namespace LightSpace
                 Element e;
                 if (!controls.TryGetValue((string)rows[i]["control_id"],out e)) continue;
                 Rect box;
-                if (e.Access!=null)
+                if (e.PageKey!=null) box=e.PageBounds;
+                else if (e.Access!=null)
                 {
                     var a=e.Access.Bounds;
                     if (a.IsEmpty || !(a.Left>=frame.Left && a.Top>=frame.Top && a.Right<=frame.Right &&

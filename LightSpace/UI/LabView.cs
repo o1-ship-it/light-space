@@ -176,6 +176,8 @@ namespace LightSpace
             Sync(host.Controller.State());
         }
 
+        internal void ShowReview() { if (current!=null && current.Lab.Pending!=null) ShowPage(4); }
+
         private void ShowPage(int index)
         {
             if (current == null) return;

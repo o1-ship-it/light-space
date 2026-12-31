@@ -59,7 +59,7 @@ namespace LightSpace
                     {
                         int commands=task.MenuCommands().Length;
                         result.HasMenu=commands!=0;
-                        result.Menu=result.HasMenu ? "已列出 "+commands+" 项标准菜单命令" : "未列出可用的标准菜单命令";
+                        result.Menu=result.HasMenu ? "已列出 "+commands+" 项菜单命令" : "未列出可用的菜单命令";
                     }
                     catch(LiveFailure ex) { result.Menu="无法核对菜单   ·   "+ex.Code; }
                 }

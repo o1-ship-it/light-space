@@ -13,6 +13,9 @@ namespace LightSpace
         private readonly bool browser, currentOnly;
         private readonly Proposal request;
         private readonly ComboBox choice, duration;
+        // Optional engines may be absent. Never infer an identity from their row number.
+        private readonly System.Collections.Generic.List<string> engines =
+            new System.Collections.Generic.List<string> {"firefox","chrome","edge"};
         private readonly Label status, note;
         private readonly TextBox sites, path, proxyPort;
         private readonly Label proxyLabel;
@@ -53,6 +56,17 @@ namespace LightSpace
             choice.AccessibleName = web ? "浏览器与运行身份" : "选择程序";
             // Keep the independent default for free choice, even if unavailable.
             // An explicit current-user request always needs a human selection.
+            if (web && !currentOnly && (request!=null && request.BrowserEngine=="chromium_shell" ||
+                request==null && File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"LightSpace.Chromium.zip"))))
+            {
+                engines.Add("chromium_shell");
+                choice.Items.Add("Chromium 无头版    ·    独立账户 LightSpaceAgent");
+            }
+            if (web && !currentOnly && (request==null || request.BrowserEngine==BrowserEngines.WindowedFirefox))
+            {
+                engines.Add(BrowserEngines.WindowedFirefox);
+                choice.Items.Add("Firefox 窗口版    ·    独立账户 LightSpaceAgent");
+            }
             if (web && currentOnly) choice.Items[0]="请选择 Chrome 或 Edge（当前账户）";
             if (web && request!=null && request.RequireAgent) choice.Enabled=false;
             choice.Place(24, 122, W - 199, 32);
@@ -151,9 +165,9 @@ namespace LightSpace
                 canvas.Checked=(request.Requested & Rights.Pointer)!=0;
                 Heading.Text="选择程序 · "+request.AppName;
             }
-            if (web && currentOnly && request.BrowserEngine!=null)
+            if (web && request!=null && request.BrowserEngine!=null)
             {
-                choice.SelectedIndex=request.BrowserEngine=="edge"?2:1;
+                choice.SelectedIndex=engines.IndexOf(request.BrowserEngine);
                 choice.Enabled=false;
                 sites.Text=request.StartUrl;
                 sites.ReadOnly=true;
@@ -198,33 +212,41 @@ namespace LightSpace
             Apply.Enabled = true;
             if (browser)
             {
-                bool independent = choice.SelectedIndex == 0 && !currentOnly;
+                string engine = choice.SelectedIndex >= 0 ? engines[choice.SelectedIndex] : null;
+                bool shell = engine == "chromium_shell" && !currentOnly;
+                bool independent = BrowserEngines.Independent(engine) && !currentOnly;
                 status.ForeColor = independent ? Ui.Deep : Ui.Amber;
-                status.Set(independent ? "使用专用标准账户与任务内的本机调试端口。其他 Codex 工具仍保留原权限。"
+                status.Set(engine==BrowserEngines.WindowedFirefox ? "独立账户后台窗口，使用临时配置和本机调试端口。仅支持查看和操作网页内容。" :
+                    shell ? "独立标准账户，临时配置与专用管道。仅网页内容，无完整 Chrome 界面。" : independent ? "使用专用标准账户与任务内的本机调试端口。其他 Codex 工具仍保留原权限。"
                     : "同账户后台。使用临时配置，不加载日常扩展。浏览器仍拥有你的文件和网络权限。");
                 proxy.Enabled = !String.IsNullOrWhiteSpace(sites.Text);
                 if (!proxy.Enabled) proxy.Checked = false;
-                proxyLabel.Visible=proxyPort.Visible=choice.SelectedIndex>0;
-                proxyPort.Enabled=proxy.Checked && choice.SelectedIndex>0;
+                proxyLabel.Visible=proxyPort.Visible=choice.SelectedIndex>0 && !independent;
+                proxyPort.Enabled=proxy.Checked && choice.SelectedIndex>0 && !independent;
                 if (!proxyPort.Enabled) proxyPort.Clear();
                 note.Set(proxyPort.Enabled ? "端口留空使用已配置的代理，或填写可信的本机 HTTP 代理端口。仅本次使用，不保存，不更改系统设置。" :
                     proxy.Enabled ? "最多 8 个网址，只允许这些主机的 HTTPS 请求。若网络使用虚拟地址（Fake IP），请仅在信任本机代理时勾选上方选项。"
                     : "离线示例无需网站。可在「操作控件」中试填文字、调用按钮，或让 Codex 在授权后操作。");
-                if (currentOnly && choice.SelectedIndex<=0)
+                if (engine==null || currentOnly && engine!="edge" && engine!="chrome")
                 {
                     Apply.Enabled=false;
                     Feedback.Text="仅限当前账户，请选择 Chrome 或 Edge。";
                 }
-                else if (independent && (!AgentIdentity.IsReady || !HasFirefox()))
+                else if (shell && !File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"LightSpace.Chromium.zip")))
+                {
+                    Apply.Enabled=false;
+                    Feedback.Text="未找到匹配的 Chromium 无头版运行包。";
+                }
+                else if (independent && (!AgentIdentity.IsReady || !shell && !HasFirefox()))
                 {
                     Apply.Enabled = false;
-                    Feedback.Text = request!=null && request.RequireAgent ? "本次需要独立账户和 Firefox，请检查配置。" :
+                    Feedback.Text = request!=null && request.RequireAgent ? "本次需要独立账户和匹配的浏览器，请检查配置。" :
                         !AgentIdentity.IsReady ? "请先配置独立账户，或手动选择其他浏览器。" : "未找到 Firefox。可手动选择其他浏览器。";
                 }
                 if (request!=null && request.RequireAgent && !independent)
                 {
                     Apply.Enabled=false;
-                    Feedback.Text="仅限独立账户，请选择 Firefox。";
+                    Feedback.Text="仅限独立账户，请选择 Firefox 或 Chromium 无头版。";
                 }
             }
             else
@@ -238,13 +260,16 @@ namespace LightSpace
                 canvas.Enabled = index != 2;
                 browse.Visible = browse.Enabled = trust.Visible = custom;
                 bool usable = selected != null && selected.Fingerprint!=null && imageError == null;
+                bool document=custom && agent && CodeDocument.IsCode(path.Text);
                 hosted.Visible = custom && agent;
-                hosted.Enabled = agent && usable && selected.Managed && !messages.Checked;
+                bool widgets = agent && usable && selected.Widgets!=0 && !document;
+                hosted.Text = document ? "Python 练习（双文件，运行另审）" : widgets ? "Qt "+selected.Widgets+" 绘制扩展（仅本任务）" : "使用 .NET Framework 窗口绘制";
+                hosted.Enabled = widgets || agent && usable && (document || selected.Managed && !messages.Checked);
                 messages.Visible = custom;
-                messages.Enabled = usable && !hosted.Checked;
+                messages.Enabled = usable && (!hosted.Checked || widgets) && !document;
                 trust.Enabled = usable;
-                if (custom && !usable) canvas.Enabled = false;
-                trust.Text = agent ? "我信任这个程序，允许它在独立账户中运行。" :
+                if (custom && !usable || document) canvas.Enabled = false;
+                trust.Text = document && hosted.Checked ? "允许临时扩展编辑 main.py 和 input.txt，结束后清除。" : document ? "允许临时扩展编辑 LightSpace.txt，任务结束后清除。" : agent ? "我信任这个程序，允许它在独立账户中运行。" :
                     "我信任这个程序，了解它将以我的身份运行。";
                 path.Visible = custom;
                 if (!custom)
@@ -297,7 +322,11 @@ namespace LightSpace
                     index == 0 ? "试运行后，先观察 A、B、C 三个节点。\r\n用「操作控件」打开详情 A 和 B，再用「切换窗口」区分同名窗口。\r\n" +
                     (canvas.Checked ? "在「画面操作」中拖动节点。助手操作还需你单独批准。" : "如需试拖节点，请先勾选「允许画面操作（点击、拖动、滚动）」。") :
                     index == 4 ? "点击「操作控件」填写文字，再调用「生成预览」。画面与操作分别授权。" :
-                    messages.Checked ? "允许程序在本次新建的后台桌面使用消息钩子。不会更改日常桌面权限。仍可能没有画面或控件。" :
+                    document && hosted.Checked ? "仅编辑临时源码和标准输入。运行需要追加授权，再由你逐次审阅两份已保存的内容。不会开放终端。" :
+                    document ? "仅编辑临时文档 LightSpace.txt。勾选 Python 练习可改用两份临时文件。" :
+                    messages.Checked && !(hosted.Checked && widgets) ? "允许程序在本次新建的后台桌面使用消息钩子。不会更改日常桌面权限。仍可能没有画面或控件。" :
+                    hosted.Checked && widgets ? "仅本次加载绘制扩展，改用 Qt 对话框。所选窗口、画布和操作仍需授权。" +
+                        (messages.Checked ? " 允许本次后台桌面的消息钩子。" : "") :
                     hosted.Checked ? "在单独的 .NET 子进程中加载所选程序，绘制 WinForms 或 WPF 内容。部分应用或依赖可能无法启动。" :
                     agent && external ? "独立账户下可能只能读取和操作控件。无画面时不会切换账户或截取桌面。" :
                     index == 2 ? "只查看 Arial 字体样张。不会调用安装或打印。" :
@@ -314,10 +343,11 @@ namespace LightSpace
                     Minutes = new[] { 5, 15, 30, 60 }[duration.SelectedIndex] };
                 if (browser)
                 {
-                    data.Engine = new[] { "firefox", "chrome", "edge" }[choice.SelectedIndex];
-                    data.UseAgent = data.Engine == "firefox";
+                    data.Engine = engines[choice.SelectedIndex];
+                    data.UseAgent = BrowserEngines.Independent(data.Engine);
                     if (data.UseAgent && !AgentIdentity.IsReady) throw new InvalidOperationException("未配置专用账户。");
-                    string exe = data.UseAgent ? FirefoxTransport.Installed :
+                    string exe = data.Engine=="chromium_shell" ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"LightSpace.Chromium.zip") :
+                        data.UseAgent ? FirefoxTransport.Installed :
                         data.Engine == "chrome" ? EdgeProcess.ChromeExecutable : EdgeProcess.Executable;
                     if (!File.Exists(exe)) throw new LiveFailure("launch");
                     data.Pages = sites.Lines.Select(line => line.Trim()).Where(line => line.Length != 0).ToArray();
@@ -337,7 +367,10 @@ namespace LightSpace
                     if (data.UseAgent && !AgentIdentity.IsReady) throw new InvalidOperationException("未配置专用账户。");
                     data.AllowCanvas = canvas.Checked && canvas.Enabled;
                     data.FrameworkMessages = choice.SelectedIndex == 3 && messages.Enabled && messages.Checked;
-                    data.ManagedDrawing = choice.SelectedIndex == 3 && data.UseAgent && hosted.Enabled && hosted.Checked;
+                    bool drawing = choice.SelectedIndex==3 && data.UseAgent && hosted.Enabled && hosted.Checked;
+                    data.PythonProject = drawing && CodeDocument.IsCode(path.Text);
+                    data.Widgets = drawing && !data.PythonProject ? selected.Widgets : 0;
+                    data.ManagedDrawing = drawing && !data.PythonProject && data.Widgets==0;
                     if (choice.SelectedIndex==3)
                     {
                         if (selected==null || selected.Fingerprint==null) throw new LiveFailure("image_changed");

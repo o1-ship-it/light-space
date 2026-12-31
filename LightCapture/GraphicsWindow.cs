@@ -47,6 +47,11 @@ namespace QuickCapture
 
         internal static Bitmap Take(IntPtr target)
         {
+            return Take(target,null);
+        }
+
+        internal static Bitmap Take(IntPtr target, Action authorize)
+        {
             if (!GraphicsCaptureSession.IsSupported()) throw new NotSupportedException("Windows Graphics Capture is unavailable.");
             var factory = (IItemFactory)WindowsRuntimeMarshal.GetActivationFactory(typeof(GraphicsCaptureItem));
             var iid = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
@@ -62,6 +67,7 @@ namespace QuickCapture
             using (var session = pool.CreateCaptureSession(item))
             {
                 session.IsCursorCaptureEnabled = false;
+                if (authorize!=null) authorize();
                 session.StartCapture();
                 var timer = System.Diagnostics.Stopwatch.StartNew();
                 while (timer.ElapsedMilliseconds < 2500)

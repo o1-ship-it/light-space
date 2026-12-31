@@ -94,7 +94,10 @@ namespace LightSpace
                 if(IsDisposed) return;
                 pending=data;
                 if(alias.Text.Length==0) alias.Text=Path.GetFileNameWithoutExtension(program);
-                fingerprint.Text=data.Description+"。仅添加可信程序。同账户运行将拥有你的文件和网络权限。\r\nSHA-256   "+data.Fingerprint;
+                fingerprint.Text=data.Description+(CodeDocument.IsCode(program) ?
+                    "。可选 Python 双文件，仅独立账户。每次运行前须另审。" : data.Widgets!=0 ?
+                    "。Qt 扩展仅用于独立账户，将改用 Qt 对话框。仅添加可信程序。" :
+                    "。仅添加可信程序。同账户运行将拥有你的文件和网络权限。")+"\r\nSHA-256   "+data.Fingerprint;
                 Feedback.Text="";
             }
             catch(Exception ex) {if(!IsDisposed) Feedback.Text=ex.Message;}
@@ -102,8 +105,11 @@ namespace LightSpace
         }
         private void UpdateSave()
         {
-            draw.Enabled=pending!=null && pending.Managed && !messages.Checked;
-            messages.Enabled=pending!=null && !draw.Checked;
+            bool code=pending!=null && CodeDocument.IsCode(path.Text);
+            bool qt=!code && pending!=null && pending.Widgets!=0;
+            draw.Text=code ? "Python 双文件（独立）" : qt ? "Qt "+pending.Widgets+" 绘制扩展（独立）" : ".NET 绘制（仅独立账户）";
+            draw.Enabled=qt || pending!=null && (code || pending.Managed) && !messages.Checked;
+            messages.Enabled=pending!=null && (qt || !draw.Checked);
             Apply.Enabled=pending!=null && Operation.ValidAlias(alias.Text);
         }
         protected override void Commit()
@@ -111,7 +117,9 @@ namespace LightSpace
             if(!Apply.Enabled || pending==null) return;
             try
             {
-                library.Add(new AppEntry(alias.Text,path.Text,pending.Fingerprint,draw.Checked,messages.Checked));
+                bool project=draw.Checked && CodeDocument.IsCode(path.Text);
+                library.Add(new AppEntry(alias.Text,path.Text,pending.Fingerprint,draw.Checked && !project && pending.Managed,
+                    messages.Checked,draw.Checked && !project ? pending.Widgets : 0,project));
                 base.Commit();
             }
             catch(Exception ex) {Feedback.Text=ex.Message;}

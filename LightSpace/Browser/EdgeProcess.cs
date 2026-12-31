@@ -78,10 +78,19 @@ namespace LightSpace
             }
         }
 
-        internal EdgeProcess(bool chrome = false, int relay = 0)
+        private readonly bool borrowed;
+        [DllImport("user32.dll")] static extern IntPtr GetThreadDesktop(uint id);
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [DllImport("advapi32.dll",SetLastError=true)] static extern bool OpenProcessToken(SafeFileHandle handle, uint rights, out IntPtr token);
+        [DllImport("advapi32.dll", SetLastError=true)] static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int used);
+
+        internal EdgeProcess(bool chrome = false, int relay = 0, string workerDesktop = null)
         {
             if (relay < 0 || relay > 65535 || chrome && relay == 0) throw new ArgumentException("无效的浏览任务。");
-            string executable = chrome ? ChromeExecutable : Executable;
+            borrowed = workerDesktop != null;
+            if (borrowed && !chrome) throw new InvalidOperationException();
+            string executable = borrowed ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"chromium","chrome-headless-shell.exe")
+                : chrome ? ChromeExecutable : Executable;
             string id = Guid.NewGuid().ToString("N");
             folder = Path.Combine(Path.GetTempPath(), "LightSpace-Web-" + id);
             Directory.CreateDirectory(folder);
@@ -95,7 +104,12 @@ namespace LightSpace
                 limits.Basic.Flags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
                 Require(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(limits)));
                 string desktopName = "LightSpaceWeb_" + id;
-                desktop = CreateDesktop(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x00C3, IntPtr.Zero);
+                if (borrowed)
+                {
+                    desktopName = workerDesktop.Substring(workerDesktop.LastIndexOf('\\') + 1);
+                    desktop = GetThreadDesktop(GetCurrentThreadId());
+                }
+                else desktop = CreateDesktop(desktopName, IntPtr.Zero, IntPtr.Zero, 0, 0x00C3, IntPtr.Zero);
                 Require(desktop != IntPtr.Zero);
                 int input, used;
                 Require(GetUserObjectInformation(desktop, 6, out input, sizeof(int), out used));
@@ -112,6 +126,23 @@ namespace LightSpace
                     "\" --remote-debugging-pipe --remote-debugging-io-pipes=" +
                     Commands.GetClientHandleAsString() + "," + Replies.GetClientHandleAsString() + " about:blank";
                 Launch(executable, command, desktopName);
+                if (borrowed)
+                {
+                    IntPtr token;
+                    Require(OpenProcessToken(process, 8, out token));
+                    try
+                    {
+                        int elevation, bytes;
+                        var admins = new System.Security.Principal.SecurityIdentifier(
+                            System.Security.Principal.WellKnownSidType.BuiltinAdministratorsSid, null);
+                        using(var child = new System.Security.Principal.WindowsIdentity(token))
+                        using(var self = System.Security.Principal.WindowsIdentity.GetCurrent())
+                            if (child.User!=self.User || child.Groups==null || child.Groups.Contains(admins) ||
+                                !GetTokenInformation(token,18,out elevation,4,out bytes) || bytes!=4 || elevation!=1)
+                                throw new InvalidOperationException("浏览器执行身份不匹配。");
+                    }
+                    finally { CloseHandle(token); }
+                }
                 Commands.DisposeLocalCopyOfClientHandle();
                 Replies.DisposeLocalCopyOfClientHandle();
             }
@@ -174,6 +205,12 @@ namespace LightSpace
                 if (value != null) env[key] = value;
             }
             env["TEMP"] = env["TMP"] = folder;
+            if (borrowed)
+            {
+                env["USERPROFILE"]=folder;
+                env["LOCALAPPDATA"]=Directory.CreateDirectory(Path.Combine(folder,"Local")).FullName;
+                env["APPDATA"]=Directory.CreateDirectory(Path.Combine(folder,"Roaming")).FullName;
+            }
             env["PATH"] = Environment.SystemDirectory;
             var block = new StringBuilder();
             foreach (var pair in env) block.Append(pair.Key).Append('=').Append(pair.Value).Append('\0');
@@ -225,7 +262,7 @@ namespace LightSpace
             if (process != null) process.Dispose();
             if (Commands != null) Commands.Dispose();
             if (Replies != null) Replies.Dispose();
-            if (desktop != IntPtr.Zero && !CloseDesktop(desktop)) stopped = false;
+            if (!borrowed && desktop != IntPtr.Zero && !CloseDesktop(desktop)) stopped = false;
             if (!stopped) throw new InvalidOperationException("浏览器进程或桌面清理未确认。");
             for (int attempt = 0; ; attempt++)
             {

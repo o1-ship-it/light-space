@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace LightSpace
@@ -85,29 +86,65 @@ namespace LightSpace
             return PackPixels(Expected(kind), source);
         }
 
-        internal static byte[] ReadPixels(Size size, Bitmap source)
+        // A 2560 x 1600 window with a native frame exceeds the old 2.2 MP
+        // bound. Permit that geometry without enlarging the pipe, accepting
+        // arbitrary containers or allocating a second full raw image.
+        internal const int MaxFramePixels = 4400000;
+        internal const int MaxPackedBytes = 2200000 * 4 + 65536;
+        private const int Stripe = 64 * 1024;
+
+        internal static bool FitsFrame(int width, int height)
         {
-            Check(source.Size == size);
-            Check(size.Width > 0 && size.Width <= 4096 && size.Height > 0 && size.Height <= 4096 && size.Width * size.Height <= 2200000);
-            var pixels = new byte[size.Width * size.Height * 4];
+            return width > 0 && width <= 4096 && height > 0 && height <= 4096 &&
+                width * height <= MaxFramePixels;
+        }
+
+        private sealed class PackedBuffer : MemoryStream
+        {
+            public override void Write(byte[] bytes, int offset, int count)
+            {
+                if (count > MaxPackedBytes - Position) throw new LiveFailure("frame_bytes");
+                base.Write(bytes, offset, count);
+            }
+        }
+
+        private static void VisitPixels(Size size, Bitmap source, Action<byte[],int> visit)
+        {
+            Check(source.Size == size && FitsFrame(size.Width, size.Height));
+            int total = size.Width * size.Height * 4;
+            var pixels = new byte[Math.Min(Stripe, total)];
             var bits = source.LockBits(new Rectangle(Point.Empty, size), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
             try
             {
                 Check(bits.Stride == size.Width * 4);
-                Marshal.Copy(bits.Scan0, pixels, 0, pixels.Length);
+                for (int offset = 0; offset < total; offset += pixels.Length)
+                {
+                    int length = Math.Min(pixels.Length, total - offset);
+                    Marshal.Copy(IntPtr.Add(bits.Scan0, offset), pixels, 0, length);
+                    // GDI's unused fourth byte need not survive two identical paints.
+                    for (int i = 3; i < length; i += 4) pixels[i] = 0;
+                    visit(pixels, length);
+                }
             }
             finally { source.UnlockBits(bits); }
-            for (int i = 3; i < pixels.Length; i += 4) pixels[i] = 0;
-            return pixels;
+        }
+
+        internal static byte[] PixelDigest(Bitmap source)
+        {
+            using (var sha = SHA256.Create())
+            {
+                VisitPixels(source.Size, source, (bytes, count) => sha.TransformBlock(bytes, 0, count, bytes, 0));
+                sha.TransformFinalBlock(new byte[0], 0, 0);
+                return sha.Hash;
+            }
         }
 
         internal static string PackPixels(Size size, Bitmap source)
         {
-            byte[] pixels = ReadPixels(size,source);
-            using (var output = new MemoryStream())
+            using (var output = new PackedBuffer())
             {
                 using (var compressed = new DeflateStream(output, CompressionMode.Compress, true))
-                    compressed.Write(pixels, 0, pixels.Length);
+                    VisitPixels(size, source, (bytes, count) => compressed.Write(bytes, 0, count));
                 return Convert.ToBase64String(output.GetBuffer(), 0, (int)output.Length);
             }
         }
@@ -121,19 +158,10 @@ namespace LightSpace
 
         internal static Bitmap UnpackPixels(Size size, object value)
         {
-            Check(size.Width > 0 && size.Width <= 4096 && size.Height > 0 && size.Height <= 4096 && size.Width * size.Height <= 2200000);
-            var pixels = new byte[size.Width * size.Height * 4];
-            using (var input = new MemoryStream(Bytes(value, pixels.Length + 65536)))
-            using (var compressed = new DeflateStream(input, CompressionMode.Decompress))
-            {
-                for (int offset = 0; offset < pixels.Length; )
-                {
-                    int count = compressed.Read(pixels, offset, pixels.Length - offset);
-                    Check(count > 0);
-                    offset += count;
-                }
-                Check(compressed.ReadByte() == -1);
-            }
+            Check(FitsFrame(size.Width, size.Height));
+            int total = size.Width * size.Height * 4;
+            var encoded = Bytes(value, Math.Min(total + 65536, MaxPackedBytes));
+            var pixels = new byte[Math.Min(Stripe, total)];
             var bitmap = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppRgb);
             try
             {
@@ -141,7 +169,18 @@ namespace LightSpace
                 try
                 {
                     Check(bits.Stride == size.Width * 4);
-                    Marshal.Copy(pixels, 0, bits.Scan0, pixels.Length);
+                    using (var input = new MemoryStream(encoded, false))
+                    using (var compressed = new DeflateStream(input, CompressionMode.Decompress))
+                    {
+                        for (int offset = 0; offset < total; )
+                        {
+                            int count = compressed.Read(pixels, 0, Math.Min(total - offset, pixels.Length));
+                            Check(count > 0);
+                            Marshal.Copy(pixels, 0, IntPtr.Add(bits.Scan0, offset), count);
+                            offset += count;
+                        }
+                        Check(compressed.ReadByte() == -1);
+                    }
                 }
                 finally { bitmap.UnlockBits(bits); }
                 return bitmap;

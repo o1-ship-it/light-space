@@ -13,7 +13,7 @@ $build = Join-Path ([IO.Path]::GetTempPath()) ('LS-WindowTests-' + [Guid]::NewGu
 $checks = Join-Path $build 'WindowChecks.exe'
 $worker = Join-Path $build 'LightSpace.Capture.exe'
 $identity = Join-Path $module 'WindowIdentity.cs'
-$common = @('/nologo', '/platform:x64', '/target:exe', '/optimize+', '/codepage:65001',
+$common = @('/nologo', '/define:WINDOW_RENDER_TEST', '/platform:x64', '/target:exe', '/optimize+', '/codepage:65001',
             '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll')
 
 function Remove-WindowTestFile([string] $Artifact) {
@@ -70,7 +70,7 @@ try {
     if ($LASTEXITCODE) { throw 'Window timeout and cancellation test failed.' }
 } finally {
     foreach ($artifact in @($checks, $worker, (Join-Path $build 'blocked.pid'),
-        (Join-Path $build 'blocked.pid.tmp'), (Join-Path $build 'graphics.status'))) {
+        (Join-Path $build 'blocked.pid.tmp'), (Join-Path $build 'graphics.status'), (Join-Path $build 'render-attempts'))) {
         Remove-WindowTestFile $artifact
     }
     [IO.Directory]::Delete($build)

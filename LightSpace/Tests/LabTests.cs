@@ -93,6 +93,48 @@ namespace LightSpace
 
         private static void LocalSafety(Coordinator owner, Workspace t)
         {
+#if LIGHTSPACE_CHECKS
+            // This one agent has already unpacked the authentic kit. Delay a
+            // positive manager answer until the worker's own clock must refuse it.
+            const string marker = "with open('python-running.txt','w') as f: f.write('ready')\nprint(42)";
+            const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic;
+            var agent = (AgentChannel)typeof(LabTask).GetField("channel", flags).GetValue(t.Lab);
+            var folder = (AgentFolder)typeof(AgentChannel).GetField("folder", flags).GetValue(agent);
+            var stale = new Map { { "op", "run" }, { "code", "print(42)" }, { "stdin", "" } };
+            foreach (string malformed in new[] { null, "0", "-1", "9223372036854775807" })
+            {
+                if (malformed != null) stale["deadline"] = malformed;
+                var reply = agent.Call(stale, CancellationToken.None);
+                AgentProtocol.Keys(reply, "ok", "error");
+                Expect(Equals(reply["ok"], false) && Equals(reply["error"], "operation"),
+                    "Legacy or malformed Python deadline was accepted");
+            }
+            int writes = 0, errors = 0;
+            using (var observer = new FileSystemWatcher(Path.Combine(folder.Home, "Temp"), "python-running.txt"))
+            {
+                observer.IncludeSubdirectories = true;
+                observer.NotifyFilter = NotifyFilters.FileName;
+                observer.Created += delegate { Interlocked.Increment(ref writes); };
+                observer.Error += delegate { Interlocked.Increment(ref errors); };
+                observer.EnableRaisingEvents = true;
+                bool delayed = false, resumed = false, refused = false;
+                var launch = new PythonLaunch(Stopwatch.GetTimestamp(), 2000, () => true);
+                launch.TestBoundary = phase => {
+                    if (phase == "permitted")
+                        delayed = SpinWait.SpinUntil(() => Stopwatch.GetTimestamp() >= launch.Deadline, 3500);
+                    if (phase == "resumed") resumed = true;
+                };
+                try { t.Lab.Run(new LabProgram(marker, ""), false, CancellationToken.None, launch); }
+                catch (OperationCanceledException) { refused = launch.Cancellation.Contains("Python 未启动"); }
+                Expect(delayed && refused && !resumed && t.Valid && Volatile.Read(ref writes) == 0,
+                    "Worker resumed Python after its deadline");
+                Expect(Run(owner, t, marker).Output.Trim() == "42" &&
+                    SpinWait.SpinUntil(() => Volatile.Read(ref writes) == 1, 2000) && Volatile.Read(ref errors) == 0,
+                    "Missing marker control or invalid lab channel after refusal");
+            }
+            Console.WriteLine("PASS late permission: no resume or marker, next run in same lab wrote marker and returned 42");
+#endif
             const string check = "import ctypes as c, os, pathlib, sys\n" +
                 "name=c.create_unicode_buffer(200)\nsize=c.c_ulong(200)\n" +
                 "assert c.windll.advapi32.GetUserNameW(name,c.byref(size))\n" +
@@ -357,7 +399,7 @@ namespace LightSpace
                 var t = owner.State().Space;
                 using (var client = new Client())
                 {
-                    Expect(client.ToolCount == 34, "Wrong catalog size");
+                    Expect(client.ToolCount == 35, "Wrong catalog size");
                     Exercise(owner, t, client);
                     created = Reports(t, client);
                     client.Tool("submit_program", Source(t,"print('private-source')"));

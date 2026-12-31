@@ -60,8 +60,11 @@ namespace LightSpace
         private bool quick;
         private string current;
         private SpaceKind mode;
-        internal SetupRequest(ManagerForm manager)
+        private readonly AppLibrary catalog;
+
+        internal SetupRequest(ManagerForm manager, AppLibrary apps=null)
         {
+            catalog=apps ?? AppLibrary.Local;
             Fill=Color.White;
             Stroke=Ui.Border;
             title=Ui.TextLabel(this,"",21,true);
@@ -114,11 +117,11 @@ namespace LightSpace
                 if(current==null || check.Code!=current || check.Request!=shown || check.Space!=null) return;
                 if (shown.PublicHttps) return;
                 if(!quick) { manager.Choose(mode); return; }
-                if(CurrentQuick && (!currentConsent.Checked || match==null || match.Draw)) return;
+                if(CurrentQuick && (!currentConsent.Checked || match==null || match.IndependentOnly)) return;
                 try
                 {
                     var options = match!=null ? match.Launch(shown) : new Options {
-                        Kind=SpaceKind.Browser, UseAgent=true, Engine="firefox", Pages=new[]{shown.StartUrl}, Minutes=shown.Minutes };
+                        Kind=SpaceKind.Browser, UseAgent=true, Engine=shown.BrowserEngine??"firefox", Pages=new[]{shown.StartUrl}, Minutes=shown.Minutes };
                     if(!shown.AllowsIdentity(options.UseAgent)) throw new InvalidOperationException("运行账户与申请不符。");
                     // A failed launch must not pre-consent a second attempt.
                     currentConsent.Checked=false;
@@ -126,7 +129,7 @@ namespace LightSpace
                 }
                 catch(InvalidOperationException ex) { manager.Report(ex.Message,true); }
             },Tone.Accent,Glyph.Next);
-            currentConsent.CheckedChanged+=delegate { if(CurrentQuick) choose.Enabled=currentConsent.Checked; };
+            currentConsent.CheckedChanged+=delegate { if(CurrentQuick) choose.Enabled=currentConsent.Checked && match!=null && !match.IndependentOnly; };
             reject=Ui.Button(this,"拒绝",delegate
             {
                 if(current!=null && !manager.Controller.Revoke(current)) manager.Report("申请已变化，请核对当前连接。",true);
@@ -163,12 +166,12 @@ namespace LightSpace
                 match=null;
                 shown=request;
                 if (request.AppName!=null)
-                    try {match=AppLibrary.Local.Lookup(request.AppName);}
+                    try {match=catalog.Lookup(request.AppName);}
                     catch {failed=true;}
                 browserOffer=BrowserOffer.From(request);
                 quick=match!=null || (browserOffer==null && request.StartUrl!=null && request.RequireAgent);
                 target.Text=browserOffer!=null ? browserOffer.Name+"   ·   "+browserOffer.Route+"   ·   "+browserOffer.Site :
-                    match!=null ? match.Detail :
+                    match!=null ? match.Offer(request.RequireAgent) :
                     request.StartUrl!=null ? request.StartUrl :
                     request.AppName!=null ? (failed ? "本机记录不可用" : "未匹配名称。可在应用库中添加，或手动选择本次程序。") :
                     mode==SpaceKind.Window ? "只共享本人指定的一扇窗口。关闭共享不会结束外部程序。" : "由本人选择本次目标。";
@@ -181,13 +184,13 @@ namespace LightSpace
                  browserOffer.Port!=null?" + 代理":" 直连"));
             choose.Visible=!request.PublicHttps && !(browserOffer!=null && request.RequireAgent);
             choose.Style=browserOffer!=null ? Tone.Normal : Tone.Accent;
-            bool conflict=CurrentQuick && match!=null && match.Draw;
+            bool conflict=CurrentQuick && match!=null && match.IndependentOnly;
             currentConsent.Visible=CurrentQuick && !conflict;
             choose.Enabled=!conflict && (!CurrentQuick || currentConsent.Checked);
             target.Visible=true;
             library.Visible=mode==SpaceKind.Application;
             title.Set(browserOffer!=null ? (request.StartUrl==null?"本机快捷启动 · ":"启动申请 · ")+new Uri(browserOffer.Site).IdnHost :
-                request.BrowserEngine!=null ? "同账户浏览器" : request.AppName!=null ? (AppLibrary.Temporary ? "临时联调 · " : "启动申请 · ")+request.AppName : request.StartUrl!=null ? "Firefox · "+new Uri(request.StartUrl).Host : "准备"+label);
+                BrowserEngines.ExplicitIndependent(request.BrowserEngine) ? "独立 "+BrowserEngines.Description(request.BrowserEngine) : request.BrowserEngine!=null ? "同账户浏览器" : request.AppName!=null ? (AppLibrary.Temporary ? "临时联调 · " : "启动申请 · ")+request.AppName : request.StartUrl!=null ? "Firefox · "+new Uri(request.StartUrl).Host : "准备"+label);
             code.Set(current);
             purpose.Set("助手说明    "+request.Purpose);
             details.Set("申请    "+Coordinator.Describe(request.Requested)+"    ·    "+request.Minutes+" 分钟"+
@@ -200,12 +203,15 @@ namespace LightSpace
             policy.Cursor=browserOffer!=null && !request.PublicHttps && browserOffer.Verification ? Cursors.Hand : Cursors.Default;
             policy.Set(browserOffer!=null && request.RequireAgent ?
                 (request.PublicHttps ? "跨站 HTTPS · 断开即结束。" : "仅起始站点。")+
-                (browserOffer.Port!=null ? "独立账户会使用所示本机代理，由代理最终解析。" : "使用独立 Firefox 临时配置。") :
+                (browserOffer.Port!=null ? "独立账户会使用所示本机代理，由代理最终解析。" : "使用独立 "+browserOffer.Name+" 临时配置。") :
                 browserOffer!=null ? (request.PublicHttps ?
                 "跨站 HTTPS · 可访问外站和资源。文件不隔离。"+(browserOffer.Port!=null?"由代理最终解析。":"断开即结束。") :
                 browserOffer.Verification ? "百度及 7 个验证主机（点击查看）· 文件不隔离。仅起始页可选手动设置。" :
                 "仅起始站点 · 用你的账户启动，文件不隔离。请核对网址、网络方式和权限。") :
-                conflict ? "这条记录要求独立账户绘制 .NET 窗口。请拒绝并重新申请独立账户。" :
+                conflict ? "本机记录仅支持独立账户。请拒绝后按独立账户重新申请。" :
+                match!=null && match.PythonProject ? "独立账户编辑两份临时文件。运行 Python 需追加权限，每次由你单独审查源码和输入。" :
+                (request.Requested & Rights.Press)!=0 ? "无图按下含 Qt 设置项，可改动或提交数据。程序可联网。"+
+                    (quick && AppLibrary.Temporary ? "断开时自动关闭临时任务。" : "新增权限须再批准。") :
                 own ? "不隔离文件权限。程序可以用你的权限读写文件和访问网络。仅在信任该程序时批准。" :
                 quick ? request.StartUrl!=null ? "将访问以上网址，同主机下的内容也可能加载。请核对完整地址。" :
                 (AppLibrary.Temporary ? "仅限本次联调。程序可联网，断开时自动关闭临时任务。" : "仅授予列出的权限。程序可联网，新增操作需另行批准。") :

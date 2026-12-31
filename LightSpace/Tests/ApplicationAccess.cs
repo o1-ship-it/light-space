@@ -86,7 +86,7 @@ namespace LightSpace
                     string code=(string)request["code"];
                     var where=new {workspace_id=t.Id};
                     var scan=new {workspace_id=t.Id,offset=0};
-                    Check(c.ToolCount==34 && !request.ContainsKey("workspace_id"),"Leaked before grant");
+                    Check(c.ToolCount==35 && !request.ContainsKey("workspace_id"),"Leaked before grant");
                     Denied(c.Raw("list_app_windows",where),"awaiting_approval");
                     denied=false;
                     try {owner.Authorize(code,rights,true);} catch(InvalidOperationException){denied=true;}

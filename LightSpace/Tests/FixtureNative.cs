@@ -24,7 +24,11 @@ namespace LightSpace
         [DllImport("user32.dll")]
         private static extern bool ShowWindow(IntPtr h,int cmd);
 
-        private IntPtr status,open,skip,clear;
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int w,int height,uint flags);
+
+        private IntPtr status,open,skip,clear,resize;
+        private bool large;
         private bool changed,empty,white;
         private readonly Timer timer=new Timer {Interval=140};
         private FixtureNative()
@@ -35,6 +39,7 @@ namespace LightSpace
             open=Child("BUTTON","打开对话框",20,90,166,44,102);
             skip=Child("BUTTON","停止绘制",20,155,166,44,103);
             clear=Child("BUTTON","纯色客户区",20,215,166,44,104);
+            resize=Child("BUTTON","切换大画面",20,270,166,37,105);
             timer.Tick+=delegate
             {
                 timer.Stop();
@@ -85,10 +90,16 @@ namespace LightSpace
                 int id=m.WParam.ToInt32() & 65535;
                 if (id==102) timer.Start();
                 if (id==103) empty=true;
+                if (id==105)
+                {
+                    // Only this synthetic task window, no activation or z-order change.
+                    if (SetWindowPos(Handle,IntPtr.Zero,0,0,large?586:2582,large?388:1390,0x216))
+                        large=!large;
+                }
                 if (id==104)
                 {
                     white=true;
-                    foreach (var child in new[]{status,open,skip,clear}) ShowWindow(child,0);
+                    foreach (var child in new[]{status,open,skip,clear,resize}) ShowWindow(child,0);
                     InvalidateRect(Handle,IntPtr.Zero,true);
                 }
             }

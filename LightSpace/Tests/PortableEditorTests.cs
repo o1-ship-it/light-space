@@ -89,6 +89,7 @@ namespace LightSpace
                 var item=store.Lookup(alias);
                 string route=compatibility?"current_user":"independent";
                 if (natural) return IntentEditor(owner,item,document);
+                string savedText,previous;
                 using(var c=new Client())
                 {
                     var request=c.Tool("request_access",new {mode="application",purpose="打开实验编辑器",
@@ -107,6 +108,7 @@ namespace LightSpace
                     owner.Start(launch,(string)request["code"]);
                     var state=c.Tool("get_workspace_status",new{mode="application"});
                     string id=(string)state["workspace_id"];
+                    previous=id;
                     var t=owner.State().Space;
                     Check(Equals(state["executionMode"],route) && t.IsAgent!=compatibility && t.Id==id && t.Valid && owner.State().Rights==Rights.Read,"Wrong grant");
                     using(var watch=new UsageSample.ForegroundCheck(t))
@@ -205,7 +207,7 @@ namespace LightSpace
                         },"Saved document mismatch");
                         // A successful WM_SETTEXT and a queued Save previously left the
                         // old bytes untouched unless another edit marked the document dirty.
-                        const string finalText=expected+"\r\n校验=2/3";
+                        const string finalText=expected+"\r\n校验=2/3 \ud83c\udf10";
                         var again=rows(inspect()).Single(m=>Equals(m["action"],"set_text"));
                         c.Tool("set_control_text",new{workspace_id=id,control_id=again["control_id"],value=finalText});
                         Check((string)inspect()["text"]==finalText+"\r\n" && File.ReadAllText(document)==expected,"Buffer vs disk");
@@ -215,6 +217,35 @@ namespace LightSpace
                             catch(IOException) {return false;}
                         },"Direct edit looked correct but Save left original bytes on disk");
                         Console.WriteLine("PASS background direct replacement persisted by a single Save, no extra user edits");
+                        // WM_SETTEXT previously discarded undo history. Verify
+                        // the edit itself, independently of dialog-driven edits.
+                        command("ctrl+z");
+                        WaitForEditor(()=>(string)inspect()["text"]==expected+"\r\n","Direct replacement lost Undo");
+                        Check(File.ReadAllText(document)==finalText,"Undo unexpectedly rewrote disk");
+                        command("ctrl+shift+z");
+                        WaitForEditor(()=>(string)inspect()["text"]==finalText+"\r\n","Direct replacement lost Redo");
+                        Console.WriteLine("PASS undo/redo direct edit after Save, persisted file unchanged");
+                        savedText=finalText;
+                        // Veto at the IPC check immediately before replace, then
+                        // immediately before caret reset. Never replay a write.
+                        foreach(int stop in new[]{5,7})
+                        {
+                            var row=rows(inspect()).Single(m=>Equals(m["action"],"set_text"));
+                            int n=0;
+                            bool partial=false;
+                            string changed=finalText+"!";
+                            try { t.Act((string)row["control_id"],"set_text",changed,()=>++n<stop); }
+                            catch(LiveFailure failure) {partial=failure.Code=="partial";}
+                            Check(partial && n==stop && File.ReadAllText(document)==finalText,"Expected interrupted unsaved operation");
+                            string buffer=(string)inspect()["text"];
+                            Check(buffer==(stop==5?finalText:changed)+"\r\n","Unexpected buffer after veto at "+stop);
+                            if (stop==7)
+                            {
+                                command("ctrl+z");
+                                WaitForEditor(()=>(string)inspect()["text"]==finalText+"\r\n","Undo after interrupted caret reset");
+                            }
+                        }
+                        Console.WriteLine("PASS blocked before document change and before caret reset, disk untouched");
                         var edited=rows(inspect()).Single(m=>Equals(m["action"],"set_text"));
                         c.Tool("revoke_permission",new{workspace_id=id,permission="interact"});
                         Denied(c.Raw("set_control_text",new{workspace_id=id,control_id=edited["control_id"],value="禁止写入"}),"not_granted");
@@ -225,6 +256,37 @@ namespace LightSpace
                     }
                     owner.Stop("结束真实编辑器测试");
                     Check(!owner.State().CleanupFailed && !t.Valid,"Application cleanup failed");
+                }
+                // Fresh stdio connection and read-only grant. Verify the
+                // application can reopen the bytes, not just the old buffer.
+                using(var c=new Client())
+                {
+                    var request=c.Tool("request_access",new {mode="application",purpose="只读重开实验记录",
+                        app_name=alias,prepare=true,execution_mode=route,require_agent=!compatibility,permissions=new[]{"read"},duration_minutes=3});
+                    owner.Start(item.Launch(owner.State().Request),(string)request["code"]);
+                    var t=owner.State().Space;
+                    var state=c.Tool("get_workspace_status",new {mode="application"});
+                    string id=(string)state["workspace_id"];
+                    Check(t.IsAgent!=compatibility && t.Valid && t.Id==id && id!=previous &&
+                        owner.State().Rights==Rights.Read,"Reopen did not isolate the new grant");
+                    using(var watch=new UsageSample.ForegroundCheck(t))
+                    {
+                        var where=new {workspace_id=id};
+                        Denied(c.Raw("list_app_commands",where),"not_granted");
+                        Denied(c.Raw("capture_workspace",where),"not_granted");
+                        Map page=null;
+                        WaitForEditor(()=> {
+                            page=c.Tool("inspect_controls",new {workspace_id=id,offset=0});
+                            return Equals(page["title"],"exercise.txt - AkelPad") && Equals(page["text"],savedText+"\r\n");
+                        },"Wrong document after reopen");
+                        var field=((object[])page["controls"]).Cast<Map>().Single(m=>Equals(m["action"],"set_text"));
+                        Denied(c.Raw("set_control_text",new {workspace_id=id,control_id=field["control_id"],value="禁止写入"}),"not_granted");
+                        Check(File.ReadAllText(document)==savedText,"Reopen changed document");
+                        c.Tool("revoke_permission",new {workspace_id=id,permission="all"});
+                    }
+                    owner.Stop("结束重开测试");
+                    Check(!owner.State().CleanupFailed && !t.Valid,"Reopen cleanup failed");
+                    Console.WriteLine("PASS fresh process and read-only grant, exact saved document reopened, no inherited edit");
                 }
                 store.Remove(alias);
             }

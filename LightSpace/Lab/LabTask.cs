@@ -1,4 +1,6 @@
 using System;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -90,18 +92,142 @@ namespace LightSpace
         public override string ToString() { return (Assistant ? "助手" : "本机") + " · " + Format.ToUpperInvariant() + " · " + Title; }
     }
 
+    // Access under Coordinator.gate. The view can read the volatile references,
+    // but it can approve only that same immutable proposal, once.
+    internal sealed class ProgramReview
+    {
+        private string remoteId, reviewState;
+        private LabResult remoteResult;
+        internal volatile LabProgram Pending;
+        internal volatile LabResult Latest;
+        internal object Submit(LabProgram item)
+        {
+            if (Pending != null) return Wire.Failure("review_pending", "已有待审核程序，请等待本人处理。");
+            if (item == null || reviewState == "running") throw new InvalidOperationException("请先等待上一次运行结束。");
+            remoteId = item.Id;
+            remoteResult = null;
+            reviewState = "awaiting_review";
+            Pending = item;
+            return Query(remoteId);
+        }
+
+        internal object Query(string id)
+        {
+            if (id == null || id != remoteId) return Wire.Failure("expired_run", "请求已失效，请核对当前授权。");
+            return remoteResult == null ? Wire.Success(new { run_id = id, state = reviewState }) : remoteResult.ForClient(id);
+        }
+
+        internal void Decide(LabProgram item, bool allow)
+        {
+            if (item == null || item != Pending) throw new InvalidOperationException("申请已变更，请核对后重试。");
+            Pending = null;
+            reviewState = allow ? "running" : "rejected";
+        }
+
+        internal void Complete(LabProgram item, LabResult result)
+        {
+            if (remoteId == item.Id && reviewState == "running")
+            {
+                remoteResult = result;
+                reviewState = result == null ? "failed" : result.State;
+            }
+        }
+
+        internal void ResetGrant()
+        {
+            Pending = null;
+            remoteId = null;
+            reviewState = null;
+            remoteResult = null;
+        }
+
+    }
+
+    // One synchronous pipe exchange per run. A positive answer to the first
+    // challenge is permission to resume, never proof that ResumeThread ran.
+    internal sealed class PythonLaunch
+    {
+        private readonly Func<bool> current;
+        internal readonly long Deadline;
+        private bool allowed, started, returned;
+#if LIGHTSPACE_CHECKS
+        internal Action<string> TestBoundary;
+#endif
+
+        internal PythonLaunch(long sampled, long remainingMs, Func<bool> current)
+        {
+            // Sample QPC before reading the coordinator's whole milliseconds.
+            // Round down conservatively, including the incomplete millisecond.
+            Deadline = checked(sampled + Math.Max(0L, remainingMs - 1) * Stopwatch.Frequency / 1000);
+            this.current = current;
+        }
+
+        internal bool Confirm()
+        {
+            if (started) return false;
+            if (allowed)
+            {
+                started = true; // Receipt only. The worker is already monitoring the process.
+#if LIGHTSPACE_CHECKS
+                if (TestBoundary != null) TestBoundary("resumed");
+#endif
+                return true;
+            }
+#if LIGHTSPACE_CHECKS
+            if (TestBoundary != null) TestBoundary("suspended");
+#endif
+            allowed = current() && Stopwatch.GetTimestamp() < Deadline;
+#if LIGHTSPACE_CHECKS
+            if (allowed && TestBoundary != null) TestBoundary("permitted");
+#endif
+            return allowed;
+        }
+
+        internal void CheckReply(Map reply)
+        {
+            if (AgentProtocol.Flag(reply["ok"]))
+            {
+                AgentProtocol.Check(started);
+                return;
+            }
+            AgentProtocol.Keys(reply, "ok", "error");
+            if (Equals(reply["error"], "expired") || Equals(reply["error"], "cancelled"))
+            {
+                if (!started) allowed = false; // The worker explicitly stopped before resume.
+                throw new OperationCanceledException();
+            }
+        }
+
+        internal void Finished(LabResult result)
+        {
+            if (result.State == "cancelled") throw new OperationCanceledException();
+            returned = true;
+            if (Stopwatch.GetTimestamp() >= Deadline) throw new OperationCanceledException();
+        }
+
+        internal string Cancellation
+        {
+            get
+            {
+                if (returned) return "Python 已结束，本次结果未交付。";
+                if (started) return "Python 已启动，随后取消，本次结果未交付。";
+                if (allowed) return "Python 启动状态未确认，本次结果未交付。";
+                return "本次运行已取消，Python 未启动，结果未交付。";
+            }
+        }
+    }
+
     internal sealed class LabTask : IDisposable
     {
         private readonly AgentChannel channel;
         private readonly EventWaitHandle interrupt;
         private readonly object exchange = new object();
         private int closed;
-        private string remoteId, reviewState;
-        private LabResult remoteResult;
+        internal readonly ProgramReview Programs = new ProgramReview();
         internal readonly string Language, Material, Format;
         internal readonly bool Truncated;
-        internal volatile LabProgram Pending;
-        internal volatile LabResult Latest;
+        internal LabProgram Pending { get { return Programs.Pending; } }
+        internal LabResult Latest { get { return Programs.Latest; } }
         private readonly object reportsGate = new object();
         private volatile LabReport[] reports = new LabReport[0];
         internal LabReport[] Reports { get { return reports; } }
@@ -143,7 +269,7 @@ namespace LightSpace
 
         // Cancellation is per invocation. The independent worker remains available
         // after a denied/aborted program. Stop closes the outer job unconditionally.
-        private Map Call(Map request, CancellationToken cancel)
+        private Map Call(Map request, CancellationToken cancel, PythonLaunch launch = null)
         {
             lock (exchange)
             {
@@ -152,18 +278,44 @@ namespace LightSpace
                 using (cancel.Register(delegate { try { interrupt.Set(); } catch (ObjectDisposedException) { } }))
                 {
                     cancel.ThrowIfCancellationRequested();
-                    var reply = channel.Call(request, CancellationToken.None);
-                    cancel.ThrowIfCancellationRequested();
+                    var reply = channel.Call(request, CancellationToken.None,
+                        launch == null ? null : new Func<bool>(launch.Confirm));
+                    if (launch != null) launch.CheckReply(reply);
+                    // Classify a validated Python result before testing whether
+                    // it is still deliverable. No result escapes a cancellation.
+                    if (launch == null || !Equals(reply["ok"], true)) cancel.ThrowIfCancellationRequested();
                     return Check(reply);
                 }
             }
         }
 
-        internal LabResult Run(LabProgram proposal, bool assistant, CancellationToken token)
+        // Only the one-shot project runner uses this hard stop. Ordinary lab
+        // operations signal their own cancellation event and keep the lab open.
+        internal void Interrupt() { channel.Interrupt(); }
+
+        internal LabResult Run(LabProgram proposal, bool assistant, CancellationToken token, PythonLaunch launch = null)
         {
             if (Language == "documents") throw new InvalidOperationException("此任务仅处理文档。");
-            var reply = Call(new Map { { "op", "run" }, { "code", proposal.Code }, { "stdin", proposal.Stdin } }, token);
-            return new LabResult(reply, assistant);
+            var request = new Map { { "op", "run" }, { "code", proposal.Code }, { "stdin", proposal.Stdin } };
+            if (Language == "python")
+            {
+                if (launch == null)
+                {
+                    // Direct local callers have no remote grant. Keep the pipe's
+                    // own 30 second bound. Assistant runs always need a coordinator.
+                    if (assistant) throw new InvalidOperationException("缺少本次运行的授权。");
+                    launch = new PythonLaunch(Stopwatch.GetTimestamp(), 30000,
+                        () => !token.IsCancellationRequested && Valid);
+                }
+                request.Add("deadline", launch.Deadline.ToString(CultureInfo.InvariantCulture));
+            }
+            var result = new LabResult(Call(request, token, launch), assistant);
+            if (launch != null)
+            {
+                launch.Finished(result);
+                token.ThrowIfCancellationRequested();
+            }
+            return result;
         }
 
         internal LabReport Prepare(string fmt, string title, string text, bool assistant, CancellationToken token)
@@ -198,55 +350,19 @@ namespace LightSpace
                 nextOffset = end == Material.Length ? (int?)null : end });
         }
 
-        // The coordinator serializes admission and review with grant changes.
-        // Only the current, still-authorized proposal ever receives a result.
         internal object Submit(Map args)
         {
-            if (!Equals(args["language"], Language)) return Wire.Failure("language_mismatch", "请按已选语言提交。");
+            if (args.ContainsKey("saved") || !Equals(args["language"], Language))
+                return Wire.Failure("language_mismatch", "请按已选语言提交源码和标准输入。");
             if (Pending != null) return Wire.Failure("review_pending", "已有待审核程序，请等待本人处理。");
-            var item = new LabProgram((string)args["code"], (string)args["stdin"]);
-            remoteId = item.Id;
-            remoteResult = null;
-            reviewState = "awaiting_review";
-            Pending = item;
-            return Query(remoteId);
-        }
-
-        internal object Query(string id)
-        {
-            if (id != remoteId) return Wire.Failure("expired_run", "请求已失效，请核对当前授权。");
-            return remoteResult == null ? Wire.Success(new { run_id = id, state = reviewState }) : remoteResult.ForClient(id);
-        }
-
-        internal void Decide(LabProgram item, bool allow)
-        {
-            if (item == null || item != Pending) throw new InvalidOperationException("申请已变更，请核对后重试。");
-            Pending = null;
-            reviewState = allow ? "running" : "rejected";
-        }
-
-        internal void Complete(LabProgram item, LabResult result)
-        {
-            if (remoteId == item.Id && reviewState == "running")
-            {
-                remoteResult = result;
-                reviewState = result == null ? "failed" : result.State;
-            }
-        }
-
-        internal void ResetGrant()
-        {
-            Pending = null;
-            remoteId = null;
-            reviewState = null;
-            remoteResult = null;
+            return Programs.Submit(new LabProgram((string)args["code"], (string)args["stdin"]));
         }
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref closed, 1) != 0) return;
-            ResetGrant();
-            Latest = null;
+            Programs.ResetGrant();
+            Programs.Latest = null;
             lock (reportsGate) reports = new LabReport[0];
             try { if (channel != null) channel.Dispose(); }
             finally { if (interrupt != null) interrupt.Dispose(); }

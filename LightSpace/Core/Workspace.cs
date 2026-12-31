@@ -12,7 +12,7 @@ namespace LightSpace
     internal enum SpaceKind { Note, Files, Window, Reader, Browser, Application, Lab }
 
     [Flags]
-    internal enum Rights { None = 0, View = 1, Read = 2, Write = 4, Navigate = 8, Stop = 16, Interact = 32, Execute = 64, Pointer = 128, Keyboard = 256, Menu = 512 }
+    internal enum Rights { None = 0, View = 1, Read = 2, Write = 4, Navigate = 8, Stop = 16, Interact = 32, Execute = 64, Pointer = 128, Keyboard = 256, Menu = 512, Press = 1024 }
 
     internal sealed class Options
     {
@@ -21,6 +21,8 @@ namespace LightSpace
         internal string Engine;
         internal string Program, ProgramDigest;
         internal bool AllowCanvas, ManagedDrawing, FrameworkMessages;
+        internal int Widgets;
+        internal bool PythonProject;
         internal string MaterialFormat;
         internal byte[] MaterialBytes;
         // Set only by the trusted agent entry point, never decoded from MCP.
@@ -106,6 +108,35 @@ namespace LightSpace
         internal readonly string Description;
         internal readonly string Scope;
         internal readonly LabTask Lab;
+        internal readonly bool PythonProject;
+        private readonly ProgramReview projectReview;
+        // Only the local owner may inspect or export this copy after a
+        // disconnect. Never use it to answer an assistant result request.
+        internal sealed class ReviewedRun
+        {
+            internal readonly LabProgram Program;
+            internal readonly LabResult Result;
+            internal ReviewedRun(LabProgram program,LabResult result) { Program=program; Result=result; }
+
+            internal string Text()
+            {
+                var body=new System.Text.StringBuilder();
+                body.AppendLine("轻境 · 已审核的 Python 运行记录").AppendLine(Program.Id).AppendLine(Result.Summary);
+                Action<string,string> section=(label,text)=>{
+                    body.AppendLine().Append("— ").Append(label).Append(" · ").Append(text.Length)
+                        .Append(" UTF-16 · ").AppendLine(Program.Id).Append(text).AppendLine();
+                };
+                section("main.py",Program.Code);
+                section("input.txt",Program.Stdin);
+                section("stdout",Result.Output);
+                section("stderr",Result.Errors);
+                if (Result.Diagnostics.Length>0) section("diagnostics",Result.Diagnostics);
+                return body.ToString();
+            }
+        }
+        internal volatile ReviewedRun LastProject;
+        internal bool CodeEditor { get { return PythonProject || Engine == "vscode_document"; } }
+        internal ProgramReview Programs { get { return Lab == null ? projectReview : Lab.Programs; } }
         private readonly AgentTask agent;
         private readonly DesktopTask note;
         private readonly FileTask files;
@@ -117,7 +148,7 @@ namespace LightSpace
         internal void EndPublicNetwork()
         {
             if (!PublicHttps) return;
-            if (firefox) ((RemoteSurface)live).InterruptBrowser();
+            if (agentBrowser) ((RemoteSurface)live).InterruptBrowser();
             else LocalBrowser.CloseNetwork();
         }
         internal readonly bool PublicHttps;
@@ -130,7 +161,7 @@ namespace LightSpace
         internal WebSurface LocalBrowser { get { return live as WebSurface; } }
         private readonly string[] sites;
         private volatile int liveIndex, livePosition;
-        private readonly bool firefox;
+        private readonly bool agentBrowser;
         internal readonly string Engine;
         private readonly IDisposable backend;
         private int closed, revision;
@@ -143,8 +174,8 @@ namespace LightSpace
         internal Frame LastFrame { get { return lastFrame; } }
         internal string[] Inputs { get { return inputs; } }
         internal string[] Outputs { get { return outputs; } }
-        internal readonly bool AgentApp, DrawForms;
-        internal bool IsAgent { get { return agent != null || firefox || AgentApp || Lab != null; } }
+        internal readonly bool AgentApp, DrawForms, QtWidgets;
+        internal bool IsAgent { get { return agent != null || agentBrowser || AgentApp || Lab != null; } }
         internal bool IsLive { get { return live != null; } }
         internal string ExecutionMode
         {
@@ -188,15 +219,15 @@ namespace LightSpace
             Kind = options.Kind;
             PublicHttps=options.PublicHttps;
             if (PublicHttps && (Kind!=SpaceKind.Browser || options.Pages==null || options.Pages.Length!=1 ||
-                (options.UseAgent ? options.Engine!="firefox" : options.Engine!="edge" && options.Engine!="chrome")))
+                (options.UseAgent ? !BrowserEngines.Independent(options.Engine) : options.Engine!="edge" && options.Engine!="chrome")))
                 throw new LiveFailure("scope");
             // AgentTask rejects all personal-window targets before creating a worker.
             if (options.AllowWindowControls && Kind != SpaceKind.Window)
                 throw new LiveFailure("scope");
-            if (options.BrowserProxyPort!=null && (Kind!=SpaceKind.Browser || options.UseAgent && options.Engine!="firefox" ||
+            if (options.BrowserProxyPort!=null && (Kind!=SpaceKind.Browser || options.UseAgent && !BrowserEngines.Independent(options.Engine) ||
                 !options.ShareLocalProxy || options.Pages==null || options.Pages.Length==0))
                 throw new LiveFailure("scope");
-            if ((options.AllowCanvas || options.ManagedDrawing || options.FrameworkMessages || options.ProgramDigest!=null) && Kind != SpaceKind.Application) throw new LiveFailure("scope");
+            if ((options.AllowCanvas || options.ManagedDrawing || options.Widgets!=0 || options.FrameworkMessages || options.PythonProject || options.ProgramDigest!=null) && Kind != SpaceKind.Application) throw new LiveFailure("scope");
             Available = Rights.Stop;
             try
             {
@@ -223,11 +254,11 @@ namespace LightSpace
                     if (Kind == SpaceKind.Browser)
                     {
                         Engine = options.Engine;
-                        firefox = Engine == "firefox";
-                        if (firefox != options.UseAgent || !firefox && Engine != "chrome" && Engine != "edge" ||
+                        agentBrowser = BrowserEngines.Independent(Engine);
+                        if (agentBrowser != options.UseAgent || !agentBrowser && Engine != "chrome" && Engine != "edge" ||
                             options.Program != null || options.Pages.Length > 8) throw new LiveFailure("scope");
                         var addresses = (string[])options.Pages.Clone();
-                        if (options.LocalVerification && (firefox || !VerificationScope.Supports(addresses)))
+                        if (options.LocalVerification && (agentBrowser || !VerificationScope.Supports(addresses)))
                             throw new LiveFailure("scope");
                         sites = addresses.Length == 0 ? new[] { "离线实验页" } :
                             Array.ConvertAll(addresses, address => BrowserTask.Validate(address).IdnHost);
@@ -236,9 +267,9 @@ namespace LightSpace
                             BrowserTask.TaskRoute(options.BrowserProxyPort,Environment.GetEnvironmentVariable("NO_PROXY"))) : null;
                         Scope = (PublicHttps ? "跨站 HTTPS · " : "") + String.Join("、", sites.Distinct());
                         Available |= Rights.Interact | Rights.Navigate;
-                        Description = (firefox ? "独立账户 · Firefox" : Engine == "chrome" ? "当前账户 · Chrome" : "当前账户 · Edge") +
+                        Description = (agentBrowser ? "独立账户 · " : "当前账户 · ") + BrowserEngines.Description(Engine) +
                             (addresses.Length == 0 ? " · 离线实验页" : endpoint == null ? " · 已选站点" : " · 本机代理");
-                        live = firefox ? (ILiveSurface)new RemoteSurface(addresses, endpoint, startup, PublicHttps)
+                        live = agentBrowser ? (ILiveSurface)new RemoteSurface(addresses, endpoint, startup, PublicHttps, Engine)
                             : new WebSurface(Engine, null, addresses, endpoint, startup, options.LocalVerification, PublicHttps);
                     }
                     else
@@ -251,20 +282,45 @@ namespace LightSpace
                         if (options.FrameworkMessages && (options.ManagedDrawing || !Path.IsPathRooted(options.Program)))
                             throw new LiveFailure("scope");
                         AgentApp = options.UseAgent;
+                        QtWidgets = options.Widgets!=0;
+                        if (QtWidgets && (!AgentApp || options.ManagedDrawing || !Path.IsPathRooted(options.Program) ||
+                            options.ProgramDigest==null || options.Widgets!=5 && options.Widgets!=6)) throw new LiveFailure("scope");
                         DrawForms = AgentApp && (options.ManagedDrawing || options.Program == ApplicationChannel.Demo || options.Program == ApplicationChannel.Drawing);
+                        bool document=AgentApp && CodeDocument.IsCode(options.Program);
+                        if (document && (QtWidgets || options.ManagedDrawing || options.AllowCanvas || options.FrameworkMessages))
+                            throw new LiveFailure("unsupported");
+                        PythonProject = options.PythonProject;
+                        if (PythonProject)
+                        {
+                            if (!document || options.ProgramDigest == null || options.ProgramDigest.Length != 64 ||
+                                !Path.IsPathRooted(options.Program)) throw new LiveFailure("scope");
+                            string missing = LabSpec.Missing("python");
+                            if (missing != null) throw new InvalidOperationException(missing);
+                            projectReview = new ProgramReview();
+                            Available |= Rights.Execute;
+                        }
                         if (options.AllowCanvas) Available |= Rights.Pointer;
+                        if (AgentApp && !document && !DrawForms && Path.IsPathRooted(options.Program))
+                            Available |= Rights.Press;
                         Scope = ApplicationChannel.Label(options.Program);
                         Description = (AgentApp ? "独立账户" : "当前账户") + " · 后台桌面 · " + Scope +
-                            (options.FrameworkMessages ? " · 消息兼容" : "");
-                        Engine = "win32";
-                        if (options.Program != ApplicationChannel.FontSample) Available |= Rights.Interact | Rights.Keyboard | Rights.Menu;
+                            (options.FrameworkMessages ? " · 消息兼容" : "") +
+                            (QtWidgets ? " · Qt "+options.Widgets+" 绘制扩展" : "");
+                        Engine = PythonProject ? "vscode_python" : document ? "vscode_document" : QtWidgets ? "qt_widgets" : "win32";
+                        if (document)
+                        {
+                            Available |= Rights.Interact;
+                            Description += PythonProject ? " · 临时扩展 · main.py 和 input.txt · 运行另审" :
+                                " · 临时扩展 · LightSpace.txt（结束后清除）";
+                        }
+                        else if (options.Program != ApplicationChannel.FontSample) Available |= Rights.Interact | Rights.Keyboard | Rights.Menu;
                         using (var selection=options.ProgramDigest==null ? null :
                             File.OpenRead(ApplicationChannel.CheckProgram(options.Program)))
                         {
                             if (selection!=null && ApplicationJob.Digest(selection)!=options.ProgramDigest)
                                 throw new LiveFailure("image_changed");
                             startup.ThrowIfCancellationRequested();
-                            live = AgentApp ? new RemoteSurface(options.Program, options.AllowCanvas, startup, options.ManagedDrawing, options.FrameworkMessages) :
+                            live = AgentApp ? new RemoteSurface(options.Program, options.AllowCanvas, startup, options.ManagedDrawing, options.FrameworkMessages, options.Widgets, PythonProject) :
                                 new RemoteSurface(options.Program, startup, options.AllowCanvas, options.FrameworkMessages);
                         }
                     }
@@ -389,14 +445,14 @@ namespace LightSpace
             else files.ExportOutput(name, path);
         }
 
-        internal void ShowPage(int page, CancellationToken cancel = default(CancellationToken))
+        internal void ShowPage(int page, CancellationToken cancel = default(CancellationToken),Func<bool> confirm=null)
         {
             if (Kind == SpaceKind.Browser)
             {
                 if (page < 1 || page > PageCount) throw new LiveFailure("scope");
                 cancel.ThrowIfCancellationRequested();
                 lastFrame = null;
-                live.Open(page - 1);
+                live.Open(page - 1,delegate {return !cancel.IsCancellationRequested && (confirm==null || confirm());});
                 liveIndex = page - 1;
                 livePosition = 0;
                 Interlocked.Increment(ref revision);
@@ -420,13 +476,13 @@ namespace LightSpace
             }
         }
 
-        internal bool Scroll(int percent)
+        internal bool Scroll(int percent,Func<bool> confirm=null)
         {
             bool changed;
             if (IsLive)
             {
                 int old = livePosition;
-                livePosition = live.Scroll(percent);
+                livePosition = live.Scroll(percent,confirm);
                 changed = old != livePosition;
             }
             else changed = IsAgent ? agent.Scroll(percent) : reader.Scroll(percent);
@@ -440,24 +496,46 @@ namespace LightSpace
 
         internal Frame Capture() { return Capture(false); }
 
-        internal Frame Capture(bool action)
+        internal Frame Capture(bool action,bool canvasOnly=false)
         {
+            // A refresh requested by the owner belongs to the local pane.
+            lastFrame=null;
+            var frame=ReadFrame(action,canvasOnly,null);
+            PublishFrame(frame);
+            return frame;
+        }
+
+        internal void PublishFrame(Frame frame)
+        {
+            if (closed!=0) throw new ObjectDisposedException("Workspace");
+            lastFrame=frame;
+        }
+
+        // The coordinator calls PublishFrame under the grant lock only after
+        // revalidating the connection. Never expose a pending assistant frame.
+        internal Frame ReadFrame(bool action,bool canvasOnly,Func<bool> confirm)
+        {
+            if (canvasOnly && !QtWidgets) throw new LiveFailure("unsupported");
             if (action && (Available & Rights.Pointer) == 0) throw new LiveFailure("scope");
             if (closed != 0) throw new ObjectDisposedException("Workspace");
-            lastFrame = null;
+            Action allow=delegate { if (confirm!=null && !confirm()) throw new LiveFailure("expired"); };
+            if (!IsLive) allow();
             Frame frame;
             if (IsLive)
             {
                 string ticket = null;
-                using (Bitmap image = action ? ((RemoteSurface)live).Picture(true,out ticket) : live.Capture())
-                    frame = new Frame(image, Engine == "win32" ? "后台应用" : Engine == "firefox" ? "Firefox" : Engine == "chrome" ? "Chrome" : "Edge",
-                        Kind == SpaceKind.Browser ? "网页视口" : DrawForms ? ".NET · 窗口内容" :
+                var remote=live as RemoteSurface;
+                using (Bitmap image = remote!=null ? remote.Picture(action,out ticket,canvasOnly,confirm) :
+                    ((WebSurface)live).Capture(allow))
+                    frame = new Frame(image, Kind==SpaceKind.Application ? "后台应用" : BrowserEngines.Description(Engine),
+                        Kind == SpaceKind.Browser ? "网页视口" : CodeEditor ? "VS Code · 临时文档工作台" :
+                        canvasOnly ? "Qt · 场景画布" : QtWidgets ? "Qt · 窗口客户区" : DrawForms ? ".NET · 窗口内容" :
                         AgentApp ? "窗口内容 · 有效像素" : "PrintWindow · 有效像素", ticket);
             }
             else if (IsAgent) frame = agent.Capture();
             else if (window != null)
             {
-                using (Bitmap image = window.Capture())
+                using (Bitmap image = window.Capture(allow))
                     frame = new Frame(image, window.Source, window.Quality);
             }
             else if (note != null)
@@ -470,7 +548,6 @@ namespace LightSpace
             }
             else throw new InvalidOperationException("文件任务没有图形画面。");
             if (closed != 0) throw new ObjectDisposedException("Workspace");
-            lastFrame = frame;
             return frame;
         }
 
@@ -532,10 +609,10 @@ namespace LightSpace
             return ((RemoteSurface)live).AppKey(id,key,value,confirm ?? LocalAction);
         }
 
-        internal AppOverview Overview(string layout,int offset)
+        internal AppOverview Overview(string layout,int offset,Func<bool> confirm=null)
         {
             if (Kind!=SpaceKind.Application || !Valid) throw new LiveFailure("scope");
-            return ((RemoteSurface)live).Overview(layout,offset);
+            return ((RemoteSurface)live).Overview(layout,offset,confirm);
         }
 
         internal Map[] AppWindows()
@@ -576,12 +653,39 @@ namespace LightSpace
             else ((WebSurface)live).Act(id,action,value,confirm ?? LocalAction);
         }
 
+        // Source bytes must be interpreted as reviewed. A declaration on
+        // either of the first two physical lines can override Python's UTF-8.
+        internal static LabProgram ProjectProgram(string code,string input)
+        {
+            var item=new LabProgram(code,input);
+            foreach (var line in code.Split('\n').Take(2))
+            {
+                if (!line.TrimStart(' ','\t').StartsWith("#",StringComparison.Ordinal)) continue;
+                foreach (System.Text.RegularExpressions.Match match in
+                    System.Text.RegularExpressions.Regex.Matches(line,@"coding[=:][ \t]*([a-zA-Z0-9_.-]+)"))
+                {
+                    string encoding=match.Groups[1].Value.Replace("_","-").ToLowerInvariant();
+                    if (encoding!="utf-8" && encoding!="utf8")
+                        throw new InvalidOperationException("请删除 Python 源码开头的其他编码声明。练习只运行 UTF-8。");
+                }
+            }
+            return item;
+        }
+
+        internal LabProgram SavedProject(Func<bool> confirm)
+        {
+            if (!PythonProject || !Valid || confirm == null) throw new LiveFailure("scope");
+            var saved = ((RemoteSurface)live).ProjectSnapshot(confirm);
+            return ProjectProgram((string)saved["code"], (string)saved["stdin"]);
+        }
+
         internal Rights Required(string operation)
         {
             switch (operation)
             {
-                case "submit_program": return Lab != null && Engine != "documents" ? Rights.Execute : Rights.None;
-                case "read_lab_input": case "get_run_result": return Lab != null ? Rights.Read : Rights.None;
+                case "submit_program": return Programs != null ? Available & Rights.Execute : Rights.None;
+                case "get_run_result": return Programs != null ? Rights.Read : Rights.None;
+                case "read_lab_input": return Lab != null ? Rights.Read : Rights.None;
                 case "create_report": return Lab != null ? Rights.Write : Rights.None;
                 case "list_windows": case "capture_window": return Kind == SpaceKind.Window ? Rights.View : Rights.None;
                 case "capture_workspace": return IsLive || Kind == SpaceKind.Reader || Kind == SpaceKind.Note ? Rights.View : Rights.None;
@@ -589,6 +693,7 @@ namespace LightSpace
                 case "capture_app_overview": return Kind == SpaceKind.Application ? Rights.View : Rights.None;
                 case "list_app_commands": case "invoke_app_command": return Kind==SpaceKind.Application ? Available & Rights.Menu : Rights.None;
                 case "list_key_targets": case "app_key": return Kind == SpaceKind.Application ? Available & Rights.Keyboard : Rights.None;
+                case "press_app_control": return Kind==SpaceKind.Application ? Available & Rights.Press : Rights.None;
                 case "app_pointer": return Kind == SpaceKind.Application ? Available & Rights.Pointer : Rights.None;
                 case "inspect_controls": return IsLive || shared != null ? Rights.Read : Rights.None;
                 case "set_control_text": case "invoke_control": return (IsLive || shared != null) && (Available & Rights.Interact) != 0 ? Rights.Interact : Rights.None;
@@ -608,12 +713,11 @@ namespace LightSpace
             switch (operation)
             {
                 case "read_lab_input": return Lab.Read((int)args["offset"]);
-                case "capture_window": case "capture_workspace": return Capture().ForClient();
                 case "list_app_windows": return Wire.Success(new { windows = AppWindows() });
                 case "select_app_window":
                     SelectAppWindow((string)args["window_id"],confirm);
                     return Wire.Success(new { selected = true });
-                case "capture_app_overview": return Overview((string)args["layout"],(int)args["offset"]).ForClient();
+                case "capture_app_overview": return Overview((string)args["layout"],(int)args["offset"],confirm).ForClient();
                 case "list_app_commands": return Wire.Success(new { commands=MenuCommands() });
                 case "invoke_app_command":
                     InvokeMenu((string)args["command_id"],confirm);
@@ -627,6 +731,10 @@ namespace LightSpace
                     Pointer((string)args["frame_id"],(string)args["gesture"],(int)args["x"],(int)args["y"],(int)args["to_x"],(int)args["to_y"],confirm);
                     return Wire.Success(new { delivered = true, verify = "Read or capture the window again. Never repeat an uncertain action." });
                 case "inspect_controls": return Wire.Success(Inspect((int)args["offset"]));
+                case "press_app_control":
+                    if (!AgentApp || (Available & Rights.Press)==0 || confirm==null) throw new LiveFailure("unsupported");
+                    Act((string)args["control_id"],"press","",confirm);
+                    return Wire.Success(new { delivered=true,verified=false,verify="Read controls again and check the other tools. Do not repeat." });
                 case "invoke_control": case "set_control_text":
                     bool button = operation == "invoke_control";
                     Act((string)args["control_id"], button ? "invoke" : "set_text", button ? "" : (string)args["value"],confirm);
@@ -654,10 +762,10 @@ namespace LightSpace
                     string text = ReadChunk((int)args["offset"], out nextOffset);
                     return Wire.Success(new { page = Page, text, truncated = Truncated, nextOffset });
                 case "open_page":
-                    ShowPage((int)args["page"], cancel);
+                    ShowPage((int)args["page"], cancel,confirm);
                     return Wire.Success(new { opened = true });
                 case "scroll_page":
-                    bool changed = Scroll((int)args["percent"]);
+                    bool changed = Scroll((int)args["percent"],confirm);
                     return Wire.Success(new { changed, position = Position, scrollable = Scrollable });
                 default: throw new InvalidOperationException("此任务不支持该操作。");
             }
@@ -667,6 +775,8 @@ namespace LightSpace
         {
             if (Interlocked.Exchange(ref closed, 1) != 0) return;
             lastFrame = null;
+            LastProject = null;
+            if (projectReview != null) { projectReview.ResetGrant(); projectReview.Latest = null; }
             backend.Dispose();
             if (note != null && note.Status != "已停止") throw new InvalidOperationException("后台桌面清理待确认。");
         }

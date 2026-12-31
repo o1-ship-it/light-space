@@ -2,6 +2,7 @@
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
+import os
 import io
 import http.client
 import re
@@ -80,9 +81,18 @@ def main():
         raise RuntimeError("Requires our disposable test tree")
     cache = Path(__file__).resolve().parents[2] / "bin" / "LabKit" / "cache"
     unpack((cache / "python-3.13.17-embed-amd64.zip").read_bytes(), EMBEDDED, root, False)
+    local = os.environ.get("LIGHTSPACE_TEST_QT_CACHE")
     for digest, size, url in WHEELS:
         print("Checking", url.split("/")[-1], flush=True)
-        data = download(url, size)
+        if local:
+            # An explicit cache never silently falls through to a network
+            # request. Both routes verify the fixed digest before extraction.
+            file = Path(local) / digest
+            if file.is_symlink() or not file.is_file() or file.stat().st_size != size:
+                raise RuntimeError("Missing or invalid cached wheel")
+            data = file.read_bytes()
+        else:
+            data = download(url, size)
         unpack(data, digest, root, True)
     print("Verified local embedded Python and 3 temporary PyPI archives.")
 

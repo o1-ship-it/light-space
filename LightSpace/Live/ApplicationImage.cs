@@ -12,6 +12,7 @@ namespace LightSpace
     {
         internal string Machine, Level, Refusal, Fingerprint;
         internal bool Managed;
+        internal int Widgets;
 
         internal string Description
         {
@@ -20,7 +21,7 @@ namespace LightSpace
                 return Machine + " · " + (Level == "asInvoker" ? "随调用者权限" :
                     Level == "highestAvailable" ? "请求可用最高权限" :
                     Level == "requireAdministrator" ? "需要管理员权限" : "未声明运行权限")
-                    + (Managed ? " · 可尝试 .NET 绘制" : "");
+                    + (Managed ? " · 可尝试 .NET 绘制" : Widgets!=0 ? " · 可选 Qt "+Widgets+" 绘制扩展" : "");
             }
         }
 

@@ -37,9 +37,19 @@ namespace LightSpace
             public void Dispose() { if (Image!=null) Image.Dispose(); }
         }
 
+        private bool LayerBound(string id,IntPtr h)
+        {
+            if (SameWindowTitle(titleBindings[id]) && GetProp(h,pageMark)==stamps[h]) return true;
+            // Once the document changed, restoring the title must not revive
+            // this row's selector. The page mark is removed by ClearWindows.
+            pages.Remove(id);
+            titleBindings.Remove(id);
+            return false;
+        }
+
         // Only called on the single pipe worker. Pin the page stamp, never
         // change the logical selection and never read the physical screen.
-        private void CaptureLayer(Layer layer,int maxArea)
+        private void CaptureLayer(Layer layer,int maxArea,Action authorize)
         {
             IntPtr original=window;
             string id=(string)layer.Item["window_id"];
@@ -53,12 +63,14 @@ namespace LightSpace
                 if (!FrameBounds(out before)) return;
                 long width=(long)before.Right-before.Left, height=(long)before.Bottom-before.Top;
                 if (width>0 && height>0 && width<=4096 && height<=4096) layer.Bounds=before;
-                var frame=Capture();
+                var frame=Capture(delegate {
+                    if (authorize!=null) authorize();
+                    if (!LayerBound(id,h)) throw new LiveFailure("frame_changed");
+                });
                 try
                 {
-                    if (!Own(h) || !FrameBounds(out after) || !SameRect(before,after) ||
-                        before.Right-before.Left!=frame.Width || before.Bottom-before.Top!=frame.Height ||
-                        TextOf(h,160)!=titles[id] || GetProp(h,pageMark)!=stamps[h]) return;
+                    if (!LayerBound(id,h) || !FrameBounds(out after) || !SameRect(before,after) ||
+                        before.Right-before.Left!=frame.Width || before.Bottom-before.Top!=frame.Height) return;
                     layer.Bounds=before;
                     // The full task can have 32 windows. Bound the aggregate
                     // retained RGB memory independently of their source sizes.
@@ -159,7 +171,7 @@ namespace LightSpace
             }
         }
 
-        internal void Overview(Map reply,string layout,int offset)
+        internal void Overview(Map reply,string layout,int offset,Action authorize)
         {
             bool desktop=layout=="desktop";
             if (desktop ? offset!=0 : layout!="tiles" && layout!="stack") throw new LiveFailure("scope");
@@ -174,10 +186,11 @@ namespace LightSpace
                 foreach(var layer in layers)
                 {
                     if (watch.ElapsedMilliseconds>=7600) break;
-                    try { CaptureLayer(layer,maxArea); }
+                    try { CaptureLayer(layer,maxArea,authorize); }
                     catch (LiveFailure ex)
                     {
-                        if (ex.Code!="pixels" && ex.Code!="window" && ex.Code!="choose_window" &&
+                        if (ex.Code!="pixels" && ex.Code!="qt_pixels" && ex.Code!="frame_size" &&
+                            ex.Code!="window" && ex.Code!="choose_window" &&
                             ex.Code!="frame_changed" && ex.Code!="timeout") throw;
                     }
                 }
@@ -202,9 +215,9 @@ namespace LightSpace
 
     internal sealed partial class RemoteSurface
     {
-        internal AppOverview Overview(string layout,int offset)
+        internal AppOverview Overview(string layout,int offset,Func<bool> confirm=null)
         {
-            var reply=Request(new Map {{"op","overview"},{"layout",layout},{"offset",offset}});
+            var reply=PictureRequest(new Map {{"op","overview"},{"layout",layout},{"offset",offset}},confirm);
             AgentProtocol.Keys(reply,"ok","width","height","pixels","total","windows","regions");
             int w=AgentProtocol.Number(reply["width"],1,1200),h=AgentProtocol.Number(reply["height"],1,804);
             var windows=WindowList(reply["windows"]);

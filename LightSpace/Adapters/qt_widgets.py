@@ -105,7 +105,7 @@ class QtFrames(C.QObject):
                     or not _client(self._hwnd, ct.byref(rect))):
                 return
             x, y = rect.right, rect.bottom
-            if not (20 <= x <= 4096 and 20 <= y <= 4096 and x*y <= 2200000):
+            if not (20 <= x <= 4096 and 20 <= y <= 4096 and x*y <= 4400000):
                 return
             ratio = form.devicePixelRatioF()
             if abs(form.width()*ratio - x) > 1 or abs(form.height()*ratio - y) > 1:
@@ -142,7 +142,10 @@ class QtFrames(C.QObject):
                         event.set()
                         continue
                     encoder = zlib.compressobj(1, zlib.DEFLATED, -15)
-                    body = base64.b64encode(encoder.compress(data[0]) + encoder.flush())
+                    packed = encoder.compress(data[0]) + encoder.flush()
+                    if len(packed) > 2200000 * 4 + 65536:  # same byte limit as the manager
+                        continue
+                    body = base64.b64encode(packed)
                     content = struct.pack("<I", len(body)) + body
                     written = _n()
                     if _write(pipe, content, len(content), ct.byref(written), None):

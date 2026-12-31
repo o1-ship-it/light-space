@@ -73,12 +73,12 @@ def requirements():
 
 def source_stamp():
     files = []
-    for directory in ("LightSpace", "LightCapture"):
+    for directory in ("LightSpace", "LightCapture", "acceptance/render"):
         for path in (ROOT/directory).rglob("*"):
             if not path.is_file() or any(p in {"dist", "bin", "obj", "__pycache__"}
                                         for p in path.relative_to(ROOT).parts):
                 continue
-            if path.suffix.lower() in {".cs", ".py", ".ps1", ".manifest", ".html", ".js",
+            if path.suffix.lower() in {".cs", ".cpp", ".java", ".h", ".hpp", ".py", ".ps1", ".manifest", ".html", ".js",
                                       ".md", ".png", ".csproj", ".json", ".resx", ".lock", ""}:
                 files.append(path)
     files.extend([ROOT/"LICENSE", ROOT/"NOTICE"])

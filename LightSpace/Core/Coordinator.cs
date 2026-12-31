@@ -106,6 +106,9 @@ namespace LightSpace
         private Connection launchOwner;
         private readonly ManualResetEventSlim settled = new ManualResetEventSlim(true);
         private readonly Func<long> now;
+#if LIGHTSPACE_CHECKS
+        internal Action<string> TestBoundary;
+#endif
 
         internal Coordinator(Func<long> testClock = null)
         {
@@ -169,7 +172,11 @@ namespace LightSpace
                         !peer.Request.AllowsIdentity(options.UseAgent) || !peer.Request.MatchesBrowser(options))
                         throw new InvalidOperationException("所选任务或账户与申请不符。请核对目标，或先拒绝申请。");
                     else if (options.Kind==SpaceKind.Application &&
-                        ((peer.Request.Requested & Rights.Pointer)!=0 && !options.AllowCanvas ||
+                        ((peer.Request.Requested & Rights.Press)!=0 && (!options.UseAgent || options.ManagedDrawing ||
+                            !System.IO.Path.IsPathRooted(options.Program) || CodeDocument.IsCode(options.Program)) ||
+                         (peer.Request.Requested & Rights.Pointer)!=0 && !options.AllowCanvas ||
+                         options.UseAgent && CodeDocument.IsCode(options.Program) &&
+                         (peer.Request.Requested & (Rights.Keyboard|Rights.Menu|Rights.Pointer))!=0 ||
                          options.Program==ApplicationChannel.FontSample &&
                          (peer.Request.Requested & (Rights.Interact|Rights.Pointer|Rights.Menu|Rights.Keyboard))!=0))
                         throw new InvalidOperationException("所选程序的操作范围与申请不符。请核对画面操作和只读限制。");
@@ -280,6 +287,7 @@ namespace LightSpace
         internal void Stop(string reason, Workspace expected = null)
         {
             Workspace old;
+            System.Threading.Tasks.Task pendingCleanup;
             lock (gate)
             {
                 if (expected != null && expected != space) return;
@@ -298,6 +306,8 @@ namespace LightSpace
                 Record(reason);
                 lastStop = reason;
                 old = space;
+                pendingCleanup = projectCleanup == null ? null : projectCleanup.Task;
+                if (program != null) program.Cancel();
                 space = null;
                 until = 0;
                 paused = busy = previewing = false;
@@ -305,8 +315,16 @@ namespace LightSpace
                 AccessChanged();
             }
             Cleanup(old);
+            // Wait outside gate. The one-shot worker has its own job, independent
+            // of the editor. A timeout cannot be reported as a clean shutdown.
+            bool ready = pendingCleanup == null || pendingCleanup.Wait(15000);
             lock (gate)
             {
+                if (!ready)
+                {
+                    cleanupFailed = true;
+                    Record("程序执行器清理超时，未确认任务已完全结束");
+                }
                 stopping = false;
                 version++;
                 settled.Set();
@@ -448,14 +466,18 @@ namespace LightSpace
                     (rights & Rights.Read) != 0 && (space.Available & Rights.Read) == 0;
                 if (rights == Rights.None || (rights & ~(upgrade ? space.Requestable : space.Available)) != 0 || (rights & ~Rights.Stop) == 0)
                     throw new InvalidOperationException("请先选择本次任务允许的操作。");
+                if (space.PythonProject && (rights & Rights.Execute) != 0 &&
+                    (peer.Previous == null && (!peer.Approved || (peer.Rights & Rights.Execute)==0) ||
+                        peer.Request == null || !peer.Request.RequireAgent || (peer.Request.Requested & Rights.Execute) == 0))
+                    throw new InvalidOperationException("在原编辑任务中明确追加运行权限后才能批准。");
                 if ((rights & Rights.Execute) != 0 && (rights & Rights.Read) == 0)
                     throw new InvalidOperationException("提交程序需要同时允许读取材料正文和本次运行结果。");
                 if ((rights & Rights.Interact) != 0 && (rights & Rights.Read) == 0)
                     throw new InvalidOperationException("操作控件需要先读取控件。请同时勾选读取，或取消操作权限。");
                 const Rights prerequisites = Rights.Read | Rights.View | Rights.Interact;
-                if ((rights & (Rights.Keyboard|Rights.Menu)) != 0 &&
+                if ((rights & (Rights.Keyboard|Rights.Menu|Rights.Press)) != 0 &&
                     (peer.Request == null || (rights & (Rights.Read|Rights.Interact)) != (Rights.Read|Rights.Interact)))
-                    throw new InvalidOperationException("按键和菜单需要明确申请，并同时允许读取和操作控件。");
+                    throw new InvalidOperationException("按键、菜单和无图按下需要明确申请，并同时允许读取和操作控件。");
                 if ((rights & Rights.Pointer) != 0 &&
                     (peer.Request == null || oneFrame || (rights & prerequisites) != prerequisites))
                     throw new InvalidOperationException("画面操作需要明确申请，并同时允许多次取图、读取控件和操作控件。");
@@ -500,6 +522,7 @@ namespace LightSpace
                 case "write": return "写入";
                 case "navigate": return "翻阅";
                 case "interact": return "操作控件";
+                case "press": return "无图按下 Qt 复选框";
                 case "pointer": return "指针操作";
                 case "keyboard": return "后台按键";
                 case "menu": return "菜单命令";
@@ -520,7 +543,7 @@ namespace LightSpace
             lock (gate)
             {
                 if (expected == null || expected != space || now() >= until) throw new InvalidOperationException("任务已结束。");
-                if (automaticPreview && (busy || previewWaiters > 0)) return false;
+                if (automaticPreview && (paused || stopping || busy || previewWaiters > 0)) return false;
                 if (busy) throw new InvalidOperationException("正在执行上一次操作，请稍后再试。");
                 previewing = automaticPreview;
                 busy = true;
@@ -624,6 +647,8 @@ namespace LightSpace
                     return Deny("task_active","跨站浏览仅限原授权连接。请结束原任务再申请。");
                 if (name=="request_access" && space.Kind==SpaceKind.Window && (space.Available & Rights.Interact)!=0 && args.Count==0)
                     return Deny("proposal_required","操作已有窗口必须明确提交权限和时长。");
+                if (name == "request_access" && space.PythonProject && args.Count == 0)
+                    return Deny("proposal_required", "VS Code Python 练习需要明确申请 application、权限、时长和独立账户。");
                 if (name == "request_access" && space.Lab != null && args.Count == 0)
                     return Deny("proposal_required", "实验室必须明确申请 lab、权限、时长和 require_agent=true。");
                 if (name == "request_access" && args.Count != 0)
@@ -696,14 +721,16 @@ namespace LightSpace
                             text = !canRead ? null : space.Kind==SpaceKind.Window ? "shared_window_controls_only" : space.Lab != null ? "material_text_and_own_run" : space.IsLive ? "current_text_and_controls" : space.Kind == SpaceKind.Files ? "task_snapshots" : space.Kind == SpaceKind.Note ? "task_note" : "current_article",
                             inputCount = canRead && space.Kind == SpaceKind.Files ? (int?)space.Inputs.Length : null,
                             write = (rights & Rights.Write) == 0 ? null : space.Lab != null ? "staged_reports_only" : space.Kind == SpaceKind.Files ? "staged_text_only" : "replace_note",
-                            execution = (rights & Rights.Execute) != 0 ? "manual_approval_per_submission" : null,
+                            execution = (rights & Rights.Execute) == 0 ? null : space.PythonProject ?
+                                "saved_main_py_input_txt_manual_review" : "manual_approval_per_submission",
                             navigation = (rights & Rights.Navigate) == 0 ? null : space.IsLive ? "approved_start_pages_and_scroll" : "approved_articles_only",
                             interaction = (rights & Rights.Interact) != 0 ? "listed_controls_only" : null,
                             windows = canRead && space.Kind == SpaceKind.Application ? "task_app_windows_only" : null,
                             pointer = (rights & Rights.Pointer) != 0 ? "one_use_frame_same_client" : null,
+                            press = (rights & Rights.Press)!=0 ? "qt_toggle_by_id_no_image" : null,
                             menu = (rights & Rights.Menu) != 0 ? "enabled_menu_entries_only" : null,
                             keyboard = (rights & Rights.Keyboard) != 0 ? "listed_keys_one_use_target" : null,
-                            overview = canRead && !client.OneFrame && (rights & Rights.View)!=0 && space.Kind==SpaceKind.Application,
+                            overview = canRead && !client.OneFrame && (rights & Rights.View)!=0 && space.Kind==SpaceKind.Application && !space.CodeEditor,
                             canExport = false, canControlHost = false, sharedWindowControl = space.Kind==SpaceKind.Window && (rights & Rights.Interact)!=0
                         }
                     });
@@ -724,6 +751,11 @@ namespace LightSpace
                         {
                             client.Rights &= ~Rights.Interact;
                             Record("读取权限已收回，同时收回控件操作权限");
+                        }
+                        if ((permission=="read" || permission=="interact") && (client.Rights & Rights.Press)!=0)
+                        {
+                            client.Rights &= ~Rights.Press;
+                            Record("依赖权限已收回，同时收回无图按下权限");
                         }
                         if ((permission=="read" || permission=="interact") && (client.Rights & Rights.Menu)!=0)
                         {
@@ -776,18 +808,29 @@ namespace LightSpace
                         paused || time >= until || time >= client.Until || !space.Valid)
                         return Deny("expired", "等待预览时权限或目标发生变化，未执行请求。");
                 }
-                if (name == "get_run_result") return space.Lab.Query((string)args["run_id"]);
+                if (name == "get_run_result") return space.Programs.Query((string)args["run_id"]);
                 if (busy && name != "stop_workspace") return Wire.Failure("busy", "上次操作尚未结束。");
+                if (space.PythonProject && space.Programs.Pending != null &&
+                    (required == Rights.Interact || required == Rights.Execute))
+                    return Wire.Failure("review_pending", "请等待本人审阅已保存的程序和输入。");
                 if (name == "submit_program")
                 {
-                    if (!CurrentGrant()) return Deny("not_granted", "需要提交和读取权限。");
-                    var response = space.Lab.Submit(args);
-                    if (!(response is ToolFailure))
+                    if (!CurrentGrant() || cleanupFailed) return Deny("not_granted", "需要有效的提交和读取权限。");
+                    if (!space.PythonProject)
                     {
-                        Record("助手提交了一份程序，等待本人审核");
-                        version++;
+                        var response = space.Lab.Submit(args);
+                        if (!(response is ToolFailure))
+                        {
+                            Record("助手提交了一份程序，等待本人审核");
+                            version++;
+                        }
+                        return response;
                     }
-                    return response;
+                    if (!Equals(Wire.Field(args,"saved"),true) || !Equals(Wire.Field(args,"language"),"python") || args.Count != 3)
+                        return Deny("saved_required", "只允许提交已保存的 main.py 和 input.txt。请传 language=python 和 saved=true。");
+                    if (client.ControlEpoch != epoch)
+                        return Deny("inspect_required","请在本次授权下重新读取并核对已保存文档。");
+                    client.ControlEpoch = -1;
                 }
                 if (name=="capture_app_overview" && (client.OneFrame || (client.Rights & Rights.Read)==0))
                     return Deny("not_granted","窗口总览需要同时允许读取窗口和多次取图。");
@@ -807,8 +850,10 @@ namespace LightSpace
                         return Deny("keys_required","请在本次授权下重新列出按键目标。");
                     client.KeyEpoch=-1;
                 }
-                if (required == Rights.Interact)
+                if (required == Rights.Interact || required == Rights.Press)
                 {
+                    if (required==Rights.Press && ((client.Rights & Rights.Interact)==0 || !space.IsAgent))
+                        return Deny("not_granted","无图按下需要独立账户和操作控件权限。");
                     if ((client.Rights & Rights.Read) == 0 || client.ControlEpoch != epoch)
                         return Deny("inspect_required", "请先在本次授权下读取控件清单。");
                     client.ControlEpoch = -1;
@@ -825,7 +870,7 @@ namespace LightSpace
                 }
                 if (name=="inspect_controls" || name=="list_key_targets")
                     client.MenuEpoch = client.KeyEpoch = client.ControlEpoch = -1;
-                if (required == Rights.Interact || required == Rights.Pointer || name == "select_app_window" || name=="app_key" || name=="invoke_app_command")
+                if (required == Rights.Interact || required == Rights.Press || required == Rights.Pointer || name == "select_app_window" || name=="app_key" || name=="invoke_app_command")
                 {
                     client.MenuEpoch = client.KeyEpoch = client.WindowEpoch = client.ControlEpoch = -1;
                     client.FrameTicket = null;
@@ -852,46 +897,87 @@ namespace LightSpace
                     return Wire.Success(new { stopped = true, cleanupConfirmed = !State().CleanupFailed });
                 }
                 LabReport report = null;
-                Frame actionFrame = null;
+                Frame receivedFrame = null;
                 object result;
-                if (prepareFrame)
+                LabProgram saved = null;
+                Func<bool> confirm = delegate
                 {
-                    actionFrame = target.Capture(true);
-                    result = actionFrame.ForClient();
+                    // Re-check at the worker boundary, after slow target resolution.
+#if LIGHTSPACE_CHECKS
+                    if (name=="invoke_control" && TestBoundary!=null) TestBoundary("permit_invoke_control");
+#endif
+                    lock (gate)
+                    {
+                        long time=now();
+                        return !disposed && !paused && !stopping && target==space && peer==client &&
+                            generation==epoch && client.Approved && !client.Released && time<until &&
+                            time<client.Until && (client.Rights & target.Required(name))!=0 && target.Valid &&
+                            (name!="submit_program" || CurrentGrant());
+                    }
+                };
+                if (name=="submit_program")
+                {
+                    saved = target.SavedProject(confirm);
+                    result = null;
+                }
+                else if (name=="capture_workspace" || name=="capture_window")
+                {
+                    receivedFrame=target.ReadFrame(prepareFrame,Equals(Wire.Field(args,"canvas_only"),true),delegate {
+#if LIGHTSPACE_CHECKS
+                        if (TestBoundary!=null) TestBoundary("read_pixels");
+#endif
+                        return confirm();
+                    });
+                    result=receivedFrame.ForClient();
                 }
                 else if (name == "create_report")
                 {
                     report = target.Lab.Prepare((string)args["format"], (string)args["title"], (string)args["text"], true, operation.Token);
                     result = Wire.Success(new { state = "staged", format = report.Format, bytes = report.Bytes.Length, saved = false });
                 }
-                else result = target.Perform(name, args, operation == null ? CancellationToken.None : operation.Token, delegate
-                {
-                    // The agent is ready to dispatch. Revalidate after any slow
-                    // paint, target resolution or accessibility-provider calls.
-                    lock (gate)
-                    {
-                        long time=now();
-                        return !disposed && !paused && !stopping && target==space && peer==client &&
-                            generation==epoch && client.Approved && !client.Released && time<until &&
-                            time<client.Until && (client.Rights & target.Required(name))!=0 && target.Valid;
-                    }
-                });
+                else result = target.Perform(name, args, operation == null ? CancellationToken.None : operation.Token, confirm);
+#if LIGHTSPACE_CHECKS
+                if (TestBoundary!=null) TestBoundary("commit_"+name);
+#endif
                 lock (gate)
                 {
-                    if (target != space || peer != client || generation != epoch || now() >= client.Until || !target.Valid)
+                    if (!confirm())
+                    {
+                        if (name=="app_pointer" || name=="app_key" || name=="invoke_app_command" ||
+                            name=="invoke_control" || name=="set_control_text" || name=="press_app_control" ||
+                            name=="open_page" || name=="scroll_page" || name=="select_app_window" ||
+                            name=="update_note" || name=="write_output")
+                            return Deny("partial",LiveFailure.Explain("partial"));
                         return Wire.Failure("expired", "操作期间权限或目标发生变化，已丢弃返回内容。");
+                    }
+                    if (saved != null)
+                    {
+                        var response = target.Programs.Submit(saved);
+                        if (!(response is ToolFailure))
+                        {
+                            target.Programs.Latest = null;
+                            Record("助手提交了已保存的 main.py 和 input.txt，等待本人审核");
+                            version++;
+                        }
+                        return response;
+                    }
                     if (report != null) target.Lab.Add(report);
                     if (client.OneFrame && (name == "capture_workspace" || name == "capture_window"))
                     {
                         client.Rights &= ~Rights.View;
                         client.OneFrame = false;
                     }
-                    if (name == "inspect_controls" && (client.Rights & Rights.Interact) != 0)
+                    if (name == "inspect_controls" && ((client.Rights & Rights.Interact) != 0 ||
+                        target.PythonProject && CurrentGrant()))
                         client.ControlEpoch = epoch;
                     if (name == "list_app_windows" || name=="capture_app_overview") client.WindowEpoch = epoch;
                     if (name == "list_key_targets") client.KeyEpoch=epoch;
                     if (name == "list_app_commands") client.MenuEpoch=epoch;
-                    if (actionFrame != null) client.FrameTicket = actionFrame.Ticket;
+                    if (receivedFrame!=null)
+                    {
+                        target.PublishFrame(receivedFrame);
+                        client.FrameTicket=receivedFrame.Ticket;
+                    }
                     Record("助手 · " + Activity(name));
                     return result;
                 }
@@ -950,6 +1036,7 @@ namespace LightSpace
                 case "invoke_app_command": return "菜单命令已入队，效果待核对";
                 case "list_key_targets": return "列出按键目标";
                 case "app_key": return "向指定目标发送了一次按键或编辑操作";
+                case "press_app_control": return "按控件标识按下 Qt 复选框（无图），效果待核对";
                 case "invoke_control": return "调用已列出的按钮或链接";
                 case "set_control_text": return "向已列出的控件填写文字";
                 default: return name;

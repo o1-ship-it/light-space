@@ -1,5 +1,7 @@
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -9,6 +11,49 @@ using Map = System.Collections.Generic.Dictionary<string, object>;
 
 namespace LightSpace
 {
+    // The manager already authenticates this particular agent and serializes
+    // requests. Both nonces live only inside the current LiveServer.Reply call.
+    internal sealed class PythonDispatch
+    {
+        private readonly Stream pipe;
+        private readonly long deadline;
+        private string resumed;
+
+        internal PythonDispatch(Stream pipe, object value)
+        {
+            this.pipe = pipe;
+            long ticks;
+            AgentProtocol.Check(Int64.TryParse(AgentProtocol.Text(value, 19), NumberStyles.None,
+                CultureInfo.InvariantCulture, out ticks) && ticks > 0 &&
+                ticks <= checked(Stopwatch.GetTimestamp() + 3600L * Stopwatch.Frequency));
+            deadline = ticks;
+        }
+
+        internal bool Expired { get { return Stopwatch.GetTimestamp() >= deadline; } }
+
+        private string Notify()
+        {
+            string id = Guid.NewGuid().ToString("N");
+            Wire.Write(pipe, Wire.Encode(new { ready = id }), 256);
+            return id;
+        }
+
+        private void Acknowledge(string id, string denied)
+        {
+            var ack = Wire.Decode(Wire.Read(pipe, 256));
+            AgentProtocol.Keys(ack, "ready", "allow");
+            AgentProtocol.Check(Equals(ack["ready"], id));
+            if (!AgentProtocol.Flag(ack["allow"])) throw new LiveFailure(denied);
+        }
+
+        internal void BeforeResume() { Acknowledge(Notify(), "expired"); }
+
+        // No blocking read while the child is running. Consume this receipt
+        // only after the job is closed and before sending the final reply.
+        internal void Resumed() { resumed = Notify(); }
+        internal void Finish() { if (resumed != null) Acknowledge(resumed, "partial"); }
+    }
+
     // The authenticated, non-interactive agent can serve only one fixed engine.
     // Never accept command lines, file names, host paths or executable selectors.
     internal sealed class LabService
@@ -131,13 +176,14 @@ namespace LightSpace
             return text;
         }
 
-        private Map Execute(string code, string stdin)
+        private Map Execute(string code, string stdin, PythonDispatch dispatch)
         {
             LabSpec.ValidateProgram(code, stdin);
-            return InScratch(root => CompileAndRun(root, code, stdin));
+            try { return InScratch(root => CompileAndRun(root, code, stdin, dispatch)); }
+            finally { if (dispatch != null) dispatch.Finish(); }
         }
 
-        private Map CompileAndRun(string root, string code, string stdin)
+        private Map CompileAndRun(string root, string code, string stdin, PythonDispatch dispatch)
         {
             string source = LabSpec.SourceName(engine);
             File.WriteAllText(Path.Combine(root, source), code, Wire.Utf8);
@@ -176,7 +222,7 @@ namespace LightSpace
             }
 
             bool compiled = build == null || build.Ok;
-            if (compiled) result = box.Run(program, args, root, stdin, 5000, 1, 65536, cancel);
+            if (compiled) result = box.Run(program, args, root, stdin, 5000, 1, 65536, cancel, dispatch);
             else result = build;
             return new Map {
                 { "ok", true }, { "phase", compiled ? "run" : "compile" }, { "state", result.State },
@@ -186,14 +232,21 @@ namespace LightSpace
             };
         }
 
-        private Map Handle(Map request)
+        private Map Handle(Map request, Stream pipe)
         {
             var action = AgentProtocol.Text(request["op"], 16);
             if (++count > 100) return Failure("quota");
             if (action == "run" && engine != "documents")
             {
-                AgentProtocol.Keys(request, "op", "code", "stdin");
-                return Execute(AgentProtocol.Text(request["code"], LabSpec.Source), AgentProtocol.Text(request["stdin"], LabSpec.Input));
+                PythonDispatch dispatch = null;
+                if (engine == "python")
+                {
+                    AgentProtocol.Keys(request, "op", "code", "stdin", "deadline");
+                    dispatch = new PythonDispatch(pipe, request["deadline"]);
+                }
+                else AgentProtocol.Keys(request, "op", "code", "stdin");
+                return Execute(AgentProtocol.Text(request["code"], LabSpec.Source),
+                    AgentProtocol.Text(request["stdin"], LabSpec.Input), dispatch);
             }
             if (action == "report")
             {
@@ -230,8 +283,9 @@ namespace LightSpace
                             reply = service.Start(AgentProtocol.Text(first["source"], 4), first["data"]);
                             first.Clear();
                         }
-                        else reply = service.Handle(request);
+                        else reply = service.Handle(request, pipe);
                     }
+                    catch (LiveFailure refused) { reply = Failure(refused.Code); }
                     catch (OperationCanceledException) { reply = Failure("cancelled"); }
                     catch (TimeoutException) { reply = Failure("timeout"); }
                     catch (Win32Exception) { reply = Failure("toolchain"); }

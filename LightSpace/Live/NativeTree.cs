@@ -177,7 +177,8 @@ namespace LightSpace
                 if (select && row.IsSelected) return true;
                 if (!select && row.Expansion!=expected.Pattern) throw new LiveFailure("stale");
                 Confirm();
-                if (!TreeReady(h)) throw new LiveFailure("stale");
+                if (!application.QtWidgets && !SameWindowTitle(expected.DocumentTitle) || !TreeReady(h))
+                    throw new LiveFailure("stale");
                 try
                 {
                     // TVM_SELECTITEM / TVM_EXPAND, no TVE_TOGGLE, no menu or keys.

@@ -143,7 +143,8 @@ namespace LightSpace
         private bool ChoiceBound(Element target)
         {
             IntPtr h=target.Handle, parent=target.Options.Parent;
-            return Tagged(h) && EnabledControl(h) && SameControlLocation(target) &&
+            return (application.QtWidgets || SameWindowTitle(target.DocumentTitle)) &&
+                Tagged(h) && EnabledControl(h) && SameControlLocation(target) &&
                 GetAncestor(h,1)==parent && Tagged(parent) && (parent==window || IsChild(window,parent)) &&
                 IsWindowEnabled(parent) && ClassOf(h)==target.Class && GetWindowLong(h,-16)==target.Style &&
                 GetDlgCtrlID(h)==target.Id;

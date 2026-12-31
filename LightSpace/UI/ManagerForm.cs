@@ -281,9 +281,10 @@ namespace LightSpace
                     error = false;
                 }
                 displayedCode=pending ? s.Code : null;
-                if (pending) NotifyRequest(current,s);
-                if (otherPending) NotifyRequest(other,second);
-                if (!pending && !otherPending)
+                bool review = Review(s)!=null, otherReview = Review(second)!=null;
+                if (pending || review) NotifyRequest(current,s);
+                if (otherPending || otherReview) NotifyRequest(other,second);
+                if (!pending && !otherPending && !review && !otherReview)
                 {
                     lastAlert=null;
                     if (Visible && tray!=null && tray.Visible) tray.Visible=false;
@@ -329,8 +330,8 @@ namespace LightSpace
                 {
                     bool appSelected=active ? task.Kind==SpaceKind.Application : s.Request.Mode=="application";
                     string target = appSelected ? "浏览器" : "应用";
-                    rail.Pair.Set(otherPending ? target + "待授权" : paired ? "切到" + target : "加开" + target);
-                    rail.Pair.Style = otherPending ? Tone.RailActive : Tone.Rail;
+                    rail.Pair.Set(otherReview ? target+"待审" : otherPending ? target + "待授权" : paired ? "切到" + target : "加开" + target);
+                    rail.Pair.Style = otherPending || otherReview ? Tone.RailActive : Tone.Rail;
                     rail.Pair.Symbol = appSelected ? Glyph.Globe : Glyph.Application;
                 }
                 stop.Set(paired && !loading ? "停止当前" : "立即停止");
@@ -351,6 +352,7 @@ namespace LightSpace
                     trayStop.Enabled = stop.Enabled && (active || loading);
                     string next = active ? "轻境 · " + Workspace.Label(task.Kind) + (task.IsAgent ? " · 独立账户" : " · 当前账户") +
                         (pending ? " · 待授权" : s.Paused ? " · 已暂停助手" : "") : preparing ? "轻境 · 有待处理的申请，双击查看" : "轻境 · 待机";
+                    if (review || otherReview) next += " · 程序待审";
                     if (paired) next += otherPending ? " · 另一任务待授权" : " · 两项运行中";
                     if (tray.Text != next) tray.Text = next;
                 }
@@ -390,7 +392,7 @@ namespace LightSpace
                 if (active && task.Lab != null) line = task.Engine == "documents" ?
                     "报告只暂存到任务结束，请在「待保存」中另存。" : "只运行可信代码，网络未隔离。任务结束前请另存结果。";
                 if (message != null && clock.ElapsedMilliseconds < messageUntil) { line = message; color = error ? Ui.Red : Ui.Accent; }
-                if (active && task.Lab != null && task.Lab.Pending != null && !error)
+                if (review && !(error && clock.ElapsedMilliseconds < messageUntil))
                 {
                     line = "收到程序，请到工作台「审核程序」核对源代码和输入。";
                     color = Ui.Amber;
@@ -406,7 +408,7 @@ namespace LightSpace
                     line = s.Changing ? "待确认。原权限已暂挂，批准也不会延长原截止时间。" : "请核对连接码和权限。尚未授权。";
                     color = Ui.Amber;
                 }
-                if (paired && !pending && (message == null || clock.ElapsedMilliseconds >= messageUntil))
+                if (paired && !pending && !review && (message == null || clock.ElapsedMilliseconds >= messageUntil))
                 {
                     var label = (second.Space!=null ? second.Space.Mode : second.Request.Mode)=="browser" ? "浏览器" : "应用";
                     line = label + (otherPending ? "等待授权，请在左侧切换核对" :
@@ -539,7 +541,9 @@ namespace LightSpace
             var snapshot = Controller.State();
             if (snapshot.Space == null) return;
             Controller.Pause(!snapshot.Paused);
-            Report(snapshot.Paused ? "已恢复助手访问。" : "已暂停助手的新操作，你可以继续在本机处理。");
+            Report(snapshot.Paused ? "已恢复助手访问。" :
+                snapshot.Busy ? "已暂停新操作。已发送的操作可能生效，请先核对结果。" :
+                "已暂停助手的新操作，你可以继续在本机处理。");
         }
 
         internal async void EndTask()
@@ -588,11 +592,17 @@ namespace LightSpace
         private Pane lastAlert;
         private long nextAlertAt;
 
+        private static LabProgram Review(Snapshot s)
+        {
+            return s==null || !s.Approved || s.Paused || s.Space==null || s.Space.Programs==null ||
+                s.PairSeconds<=0 || s.Stopping ? null : s.Space.Programs.Pending;
+        }
+
         private void NotifyRequest(Pane pane,Snapshot pending)
         {
             long at=clock.ElapsedMilliseconds;
-            if (tray==null || at<nextAlertAt) return;
-            if (pane.Notice.TrySend(pending,at,delegate { tray.Visible=true; },
+            if (at<nextAlertAt || !DesktopNative.DefaultDesktop()) return;
+            if (pane.Notice.TrySend(pending,at,EnsureTray,
                 delegate(string title,string text) { tray.ShowBalloonTip(6500,title,text,ToolTipIcon.Info); }))
             {
                 lastAlert=pane;
@@ -611,10 +621,12 @@ namespace LightSpace
             private bool sent;
             internal bool TrySend(Snapshot pending,long at,Action showIcon,Action<string,string> alert)
             {
-                if (pending==null || pending.Code==null || pending.Approved || pending.PairSeconds<=0) return false;
-                if (Code!=pending.Code || connection!=pending.LocalId)
+                var review=Review(pending);
+                if (pending==null || pending.Code==null || pending.Approved && review==null || pending.PairSeconds<=0) return false;
+                string id=review==null ? pending.Code : review.Id;
+                if (Code!=id || connection!=pending.LocalId)
                 {
-                    Code=pending.Code;
+                    Code=id;
                     connection=pending.LocalId;
                     attempts=0;
                     sent=false;
@@ -626,7 +638,8 @@ namespace LightSpace
                 try
                 {
                     showIcon();
-                    alert(pending.Changing ? "轻境 · 申请追加权限" : "轻境 · 有新的任务申请",
+                    if (review!=null) alert("轻境 · 程序待审","请在工作台核对程序 "+id.Substring(0,8)+" 的源码和输入。批准前不会执行。");
+                    else alert(pending.Changing ? "轻境 · 申请追加权限" : "轻境 · 有新的任务申请",
                         "核对码 "+Code+"。请在 "+pending.PairSeconds+" 秒内点击通知，核对目标和权限。");
                     sent=true;
                     return true;
@@ -647,7 +660,7 @@ namespace LightSpace
             Application.Run();
         }
 
-        internal void HideToTray()
+        private void EnsureTray()
         {
             if (tray == null)
             {
@@ -664,6 +677,11 @@ namespace LightSpace
                 tray.BalloonTipClicked += delegate { ShowManager(); };
             }
             tray.Visible = true;
+        }
+
+        internal void HideToTray()
+        {
+            EnsureTray();
             Hide();
             Sync();
         }
@@ -676,12 +694,16 @@ namespace LightSpace
             if (there!=null && there.Code!=null && !there.Approved && CanSwap &&
                 (here.Code==null || here.Approved || lastAlert==other && there.Code==other.Notice.Code))
                 Swap(there.Space!=null);
+            else if (Review(there)!=null && CanSwap && (here.Code==null || here.Approved) &&
+                (Review(here)==null || lastAlert==other)) Swap(false);
             here=Controller.State();
             if (here.Code!=null && !here.Approved) tab=here.Space==null ? 0 : 1;
+            else if (Review(here)!=null) tab=0;
             Show();
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (tray != null) tray.Visible = false;
             Sync();
+            if (tab==0 && Review(Controller.State())!=null) Work.ShowReview();
         }
 
         internal void SaveText(string label, string text)

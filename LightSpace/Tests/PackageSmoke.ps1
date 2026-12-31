@@ -23,7 +23,7 @@ $created = New-Object 'System.Collections.Generic.List[string]'
 try {
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
-        if ($archive.Entries.Count -ne 67) { throw 'Unexpected package size' }
+        if ($archive.Entries.Count -ne 68) { throw 'Unexpected package size' }
         foreach ($item in $archive.Entries) {
             $name = $item.FullName
             if ($name -notmatch '^LightSpace/(?:LightCapture/|Preview/|Adapters/)?[\p{L}0-9_.-]+$' -or $name.Contains('..')) {
@@ -41,7 +41,7 @@ try {
         }
     } finally { $archive.Dispose() }
     $manifest = [IO.File]::ReadAllLines((Join-Path $unpacked 'SHA256SUMS.txt'), [Text.Encoding]::UTF8)
-    if ($manifest.Length -ne 66) { throw 'Missing digests' }
+    if ($manifest.Length -ne 67) { throw 'Missing digests' }
     $verified = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($row in $manifest) {
         if ($row -notmatch '^([a-f0-9]{64})  (.+)$') { throw 'Invalid digest row' }
@@ -58,7 +58,7 @@ try {
             if (-not $verified.Contains($target)) { throw "Missing local document target: $path" }
         }
     }
-    Write-Host "PASS: 67 extracted entries, local document links, local binary and per-file hashes ($sha)"
+    Write-Host "PASS: 68 extracted entries, local document links, local binary and per-file hashes ($sha)"
     $binaries = @(Get-ChildItem -LiteralPath $unpacked -Filter '*.exe' -File)
     if ($binaries.Length -ne 9 -or @($binaries | Where-Object { $_.VersionInfo.FileVersion -ne '0.9.0.0' }).Count) {
         throw 'LightSpace package component version mismatch'

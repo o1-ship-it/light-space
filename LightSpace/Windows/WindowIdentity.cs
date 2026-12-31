@@ -52,11 +52,12 @@ namespace LightSpace
     }
 
     // The broker holds an anonymous, one-frame section. It is the only handle
-    // inherited by the short-lived renderer. All offsets are fixed for v1.
+    // inherited by the short-lived renderer. Both parties must agree on v2.
     internal sealed class WindowFrame : IDisposable
     {
-        private const int Header = 64;
-        private const int Request = 0x4c534301, Response = 0x4c534302;
+        private const int Permit = 64, Header = 72;
+        private int attempts;
+        private const int Request = 0x4c534311, Response = 0x4c534312;
         private readonly MemoryMappedFile mapping;
         private IntPtr view;
         private readonly int capacity;
@@ -72,6 +73,7 @@ namespace LightSpace
             {
                 Map(Handle);
                 Marshal.WriteInt32(view, Request);
+                Marshal.WriteInt32(view, Permit, 0);
                 Marshal.WriteInt64(view, 8, target.Handle.ToInt64());
                 Marshal.WriteInt32(view, 16, size.Width);
                 Marshal.WriteInt32(view, 20, size.Height);
@@ -118,6 +120,37 @@ namespace LightSpace
             return target;
         }
 
+        // An aligned, single-writer-at-a-time word in this anonymous section.
+        // Odd values request a new print. Even values acknowledge exactly that
+        // call. A retry cannot consume a grant for a preceding attempt.
+        internal void BeforeRender()
+        {
+            if (mapping!=null || attempts>=4 || Marshal.ReadInt32(view,Permit)!=attempts*2)
+                throw new FrameException(FrameError.Failed);
+            int signal=2*(++attempts)-1;
+            var wait=Stopwatch.StartNew();
+            Marshal.WriteInt32(view,Permit,signal);
+            for (;;)
+            {
+                int reply=Marshal.ReadInt32(view,Permit);
+                if (wait.ElapsedMilliseconds>=1000) throw new FrameException(FrameError.Timeout);
+                if (reply==signal+1) return;
+                if (reply!=signal) throw new FrameException(FrameError.Failed);
+                System.Threading.Thread.Sleep(2);
+            }
+        }
+
+        internal void PermitRender(Action authorize)
+        {
+            int signal=Marshal.ReadInt32(view,Permit);
+            if (mapping==null || (signal!=attempts*2 && signal!=attempts*2+1))
+                throw new FrameException(FrameError.Failed);
+            if (signal==attempts*2) return;
+            if (attempts>=4) throw new FrameException(FrameError.Failed);
+            authorize();
+            Marshal.WriteInt32(view,Permit,2*(++attempts));
+        }
+
         internal void WriteImage(Bitmap image, bool graphicsCapture, bool retried, bool uniform)
         {
             WindowTarget.CheckSize(image.Size);
@@ -134,7 +167,8 @@ namespace LightSpace
 
         internal Bitmap ReadImage(out string source, out string quality)
         {
-            if (Marshal.ReadInt32(view) != Response) throw new FrameException(FrameError.Failed);
+            if (attempts<=0 || Marshal.ReadInt32(view,Permit)!=attempts*2 || Marshal.ReadInt32(view)!=Response)
+                throw new FrameException(FrameError.Failed);
             source = Marshal.ReadByte(view, 4) == 1 ? "Windows Graphics Capture" : "PrintWindow";
             quality = Marshal.ReadByte(view, 6) == 1 ? "单色画面，需确认" :
                 Marshal.ReadByte(view, 5) == 1 ? "重试后获取" : "已获取";

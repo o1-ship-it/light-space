@@ -160,7 +160,7 @@ namespace LightSpace
             return Volatile.Read(ref treeVersion);
         }
 
-        internal Bitmap Capture()
+        internal Bitmap Capture(Action authorize=null)
         {
             lock (gate)
             {
@@ -175,7 +175,12 @@ namespace LightSpace
                 using (var frame = new WindowFrame(target, size))
                 {
                     CheckAlive();
-                    FrameProcess.Render(frame, target.Desktop, this);
+                    FrameProcess.Render(frame, target.Desktop, this,delegate {
+                        CheckEvents();
+                        if (target.Validate()!=size) throw new FrameException(FrameError.Resized);
+                        if (authorize!=null) authorize();
+                        CheckAlive();
+                    });
                     string method, status;
                     var bitmap = frame.ReadImage(out method, out status);
                     try
@@ -260,7 +265,7 @@ namespace LightSpace
                 if (!ok) throw new FrameException(FrameError.Failed);
             }
 
-            internal static void Render(WindowFrame frame, string desktop, WindowLease lease)
+            internal static void Render(WindowFrame frame, string desktop, WindowLease lease, Action authorize)
             {
                 IntPtr job = CreateJobObject(IntPtr.Zero, null);
                 Require(job != IntPtr.Zero);
@@ -277,7 +282,8 @@ namespace LightSpace
                     for (;;)
                     {
                         lease.CheckAlive();
-                        uint wait = WaitForSingleObject(child.Process, 20);
+                        frame.PermitRender(authorize);
+                        uint wait = WaitForSingleObject(child.Process, 10);
                         if (wait == 0) break;
                         Require(wait == 258 /* WAIT_TIMEOUT */);
                         if (clock.ElapsedMilliseconds >= 5000) throw new FrameException(FrameError.Timeout);
@@ -309,7 +315,7 @@ namespace LightSpace
                 string folder = AppDomain.CurrentDomain.BaseDirectory;
                 string exe = Path.Combine(folder, "LightSpace.Capture.exe");
                 var command = new StringBuilder(String.Format(CultureInfo.InvariantCulture,
-                    "\"{0}\" --frame-v1 {1} {2}", exe, frame.Handle.ToInt64(), frame.Capacity));
+                    "\"{0}\" --frame-v2 {1} {2}", exe, frame.Handle.ToInt64(), frame.Capacity));
                 var info = new StartupEx();
                 info.Startup.Size = Marshal.SizeOf(info);
                 info.Startup.Desktop = @"WinSta0\" + desktop;

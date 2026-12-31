@@ -1,4 +1,5 @@
-param([switch] $SkipBuild, [switch] $BasicCapture, [string] $InternalId)
+param([switch] $SkipBuild, [switch] $BasicCapture, [string] $InternalId,
+    [string]$Qt5Root, [string]$Qt6Root, [string]$QtMinGW)
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
 $dist = Join-Path $project 'bin\LightSpace.local'
@@ -14,7 +15,10 @@ $kits = @{}
 foreach ($name in 'LightSpace.Lab.zip','LightSpace.Native.zip') {
     $kits[$name] = Get-LightSpaceKitHash (Join-Path $project "bin\LabKit\$name") $name
 }
-if (-not $SkipBuild) { & (Join-Path $PSScriptRoot 'Build.ps1') -BasicCapture:$BasicCapture -OutputDirectory $folder }
+if ($SkipBuild -and ($Qt5Root -or $Qt6Root -or $QtMinGW)) { throw 'A new Qt selection needs a fresh build.' }
+if (-not $SkipBuild) {
+    & (Join-Path $PSScriptRoot 'Build.ps1') -BasicCapture:$BasicCapture -OutputDirectory $folder -Qt5Root $Qt5Root -Qt6Root $Qt6Root -QtMinGW $QtMinGW
+}
 
 $manager = (-join [char[]](0x8F7B,0x5883)) + '.exe'
 $setup = (-join [char[]](0x8F7B,0x5883,0x8D26,0x6237)) + '.exe'
@@ -23,7 +27,7 @@ $captureGuide = (-join [char[]](0x4F7F,0x7528,0x8BF4,0x660E)) + '.md'
 # Package the exact set of deliverables, never other local files, saved captures or test results.
 $files = @($manager, $setup, 'LightSpace.Agent.exe', 'LightSpace.Station.exe',
     'LightSpace.Mcp.exe', 'LightSpace.FileWorker.exe', 'LightSpace.Desktop.exe', 'LightSpace.Application.exe',
-    'LightSpace.Capture.exe', 'LightSpace.Lab.zip', 'LightSpace.Native.zip', 'Adapters/qt_widgets.py', 'Adapters/README.md', 'Lab.md', 'Applications.md', 'Guide.html', 'MCP.md', 'README.md', 'LICENSE', 'NOTICE',
+    'LightSpace.Capture.exe', 'LightSpace.Lab.zip', 'LightSpace.Native.zip', 'Adapters/qt_widgets.py', 'Adapters/README.md', 'Lab.md', 'Applications.md', 'Independent.md', 'Guide.html', 'MCP.md', 'README.md', 'LICENSE', 'NOTICE',
     "LightCapture/$original", 'LightCapture/LightCapture.Cli.exe', 'LightCapture/app.ico',
     'LightCapture/README.md', "LightCapture/$captureGuide", 'LightCapture/LICENSE', 'LightCapture/NOTICE')
 $files += @('01-home','02-note','03-authorize','08-window','14-agent-note',

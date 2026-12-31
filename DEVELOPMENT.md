@@ -34,6 +34,10 @@
 
 ## 构建与测试
 
+- [可选的 Qt Widgets 原生扩展与 PyQt5 接口](LightSpace/Adapters/README.md)列出编译器和 SDK 路径参数。原生扩展按选择嵌入程序，不随源码下载第三方运行库。
+- [独立账户模式与开发测试](LightSpace/Independent.md)包含 Firefox 有窗模式、Chromium Headless Shell、VS Code 双文件练习与网络模拟器的前置条件。测试构建只在专用目录运行，不作为常用 MCP。
+- [组件验证记录](acceptance/render/RESULTS.md)区分了真实软件操作、合成测试与尚未取得的真人审批证据。
+
 ### 可选的在线跨站测试
 
 用 `LightSpace/Build.ps1 -CheckBuild` 构建后，在测试目录运行 `.\轻境.exe --agent-public`。需要已配置的独立账户、Firefox 及可用网络。测试使用独立的 MCP 测试管道，模拟审批，从 example.org 跟随链接访问 www.iana.org，核对页面、追加单次截图权限并验证撤权清理。`--browser-public` 使用同账户 Edge 做对照。两项都会实际联网，不属于默认离线回归。遇到代理虚拟地址时仅使用已配置的可信本机代理。以上测试不能代替真人审批验收。

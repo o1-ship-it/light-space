@@ -134,6 +134,20 @@ namespace LightSpace
             return OpenChecked(name, FileWire.MaxBytes, out size);
         }
 
+        // Only the two private, worker-created project files. This entry point
+        // cannot select a path, filename, extension or transfer limit.
+        internal SafeFileHandle OpenProjectFile(bool input, out int size)
+        {
+            var root = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
+            const string prefix = "LightSpace-Task-";
+            Guid id;
+            if (!root.Name.StartsWith(prefix, StringComparison.Ordinal) ||
+                !Guid.TryParseExact(root.Name.Substring(prefix.Length), "N", out id) || id == Guid.Empty ||
+                !String.Equals(folder, Path.Combine(root.FullName, "work"), StringComparison.OrdinalIgnoreCase))
+                throw new FileGrantException("无法核对本次练习目录。");
+            return OpenChecked(input ? "input.txt" : "main.py", 8192, out size);
+        }
+
         // Local file picker only. No new formats in the original file MCP.
         internal static byte[] SnapshotFile(string path, string[] extensions, int maximum)
         {

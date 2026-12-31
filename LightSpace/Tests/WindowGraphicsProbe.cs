@@ -12,12 +12,12 @@ namespace LightSpace
         {
             try
             {
-                if (args.Length != 3 || args[0] != "--frame-v1") return (int)FrameError.Failed;
+                if (args.Length != 3 || args[0] != "--frame-v2") return (int)FrameError.Failed;
                 SetProcessDpiAwareness(2);
                 using (var frame = new WindowFrame(new IntPtr(Int64.Parse(args[1])), Int32.Parse(args[2])))
                 {
                     var target = frame.ReadRequest();
-                    using (var image = QuickCapture.GraphicsWindow.Take(target.Handle))
+                    using (var image = QuickCapture.GraphicsWindow.Take(target.Handle,frame.BeforeRender))
                     {
                         if (target.Validate() != frame.Dimensions()) return (int)FrameError.Resized;
                         frame.WriteImage(image, true, false, false);

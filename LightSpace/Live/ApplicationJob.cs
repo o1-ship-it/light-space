@@ -18,8 +18,10 @@ namespace LightSpace
         private readonly SecurityIdentifier user;
         private readonly string desktop;
         private int closed;
-        internal readonly bool Local, DrawForms;
+        internal readonly bool Local, DrawForms, QtWidgets;
+        internal readonly int WidgetMajor;
         internal readonly uint PrimaryPid;
+        internal readonly CodeDocument Editor;
         private readonly uint self = DesktopNative.GetCurrentProcessId();
 
         internal ApplicationJob(string name, uint primaryPid)
@@ -82,8 +84,10 @@ namespace LightSpace
             using (var hash = SHA256.Create()) return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
         }
 
-        internal static void Start(AgentChannel channel, string target, bool canvas, bool managed, CancellationToken token)
+        internal static void Start(AgentChannel channel, string target, bool canvas, bool managed, CancellationToken token,
+            int widgets = 0, bool pythonProject = false)
         {
+            if (pythonProject) CodeProject.CheckLaunch(target, canvas, managed, false, widgets);
             string path = Resolve(target);
             if (!Sample(target) && ApplicationChannel.Running(path)) throw new LiveFailure("running");
             if (target == ApplicationChannel.FontSample && canvas) throw new LiveFailure("unsupported");
@@ -94,6 +98,11 @@ namespace LightSpace
             using (var lease = File.OpenRead(path))
             {
                 string digest = Digest(lease);
+                if (widgets!=0)
+                {
+                    if (managed || target!=path || CodeDocument.IsCode(path)) throw new LiveFailure("scope");
+                    channel.PrepareWidgets(widgets);
+                }
                 if (managed)
                 {
                     if (path != target) throw new LiveFailure("scope");
@@ -102,10 +111,18 @@ namespace LightSpace
                         channel.CopySample(Digest(worker));
                 }
                 else if (Sample(target)) channel.CopySample(digest);
-                var reply = channel.Call(new Map { { "op", "application" }, { "program", target },
-                    { "digest", digest }, { "canvas", canvas }, { "managed", managed } }, token);
+                else if (CodeDocument.IsCode(path)) channel.PrepareDocument();
+                var request = new Map { { "op", "application" }, { "program", target },
+                    { "digest", digest }, { "canvas", canvas }, { "managed", managed }, { "widgets", widgets } };
+                if (pythonProject) request["pythonProject"] = true;
+                var reply = channel.Call(request, token);
                 if (!Equals(Wire.Field(reply,"ok"), true)) throw new LiveFailure(Wire.Field(reply,"error") as string);
-                AgentProtocol.Keys(reply, "ok");
+                if (pythonProject)
+                {
+                    AgentProtocol.Keys(reply, "ok", "pythonProject");
+                    AgentProtocol.Check(AgentProtocol.Flag(reply["pythonProject"]));
+                }
+                else AgentProtocol.Keys(reply, "ok");
             }
         }
 
@@ -116,11 +133,21 @@ namespace LightSpace
             NativeSurface surface;
             try
             {
-                AgentProtocol.Keys(request, "op", "program", "digest", "canvas", "managed");
+                bool project = request.ContainsKey("pythonProject");
+                if (project)
+                {
+                    AgentProtocol.Keys(request, "op", "program", "digest", "canvas", "managed", "widgets", "pythonProject");
+                    AgentProtocol.Check(AgentProtocol.Flag(request["pythonProject"]));
+                }
+                else AgentProtocol.Keys(request, "op", "program", "digest", "canvas", "managed", "widgets");
+                AgentProtocol.Check(Equals(request["op"], "application"));
                 string target = AgentProtocol.Text(request["program"], 240);
-                bool canvas = AgentProtocol.Flag(request["canvas"]);
+                bool canvas = AgentProtocol.Flag(request["canvas"]), managed = AgentProtocol.Flag(request["managed"]);
+                int widgets = AgentProtocol.Number(request["widgets"],0,6);
+                if (project) CodeProject.CheckLaunch(target, canvas, managed, false, widgets);
                 if (target == ApplicationChannel.FontSample && canvas) throw new LiveFailure("scope");
-                app = new ApplicationJob(desktop, target, AgentProtocol.Text(request["digest"], 64), AgentProtocol.Flag(request["managed"]));
+                app = new ApplicationJob(desktop, target, AgentProtocol.Text(request["digest"], 64), managed, widgets, project);
+                if (app.Editor!=null) app.Editor.Connect();
                 surface = new NativeSurface(desktop, app, canvas, target == ApplicationChannel.FontSample);
             }
             catch (Exception ex)
@@ -130,7 +157,7 @@ namespace LightSpace
                 return;
             }
             using (app)
-            using (surface) LiveServer.Serve(stream, surface);
+            using (surface) LiveServer.Serve(stream, surface, app.Editor);
         }
 
         private static void CheckManaged(string path)
@@ -163,7 +190,7 @@ namespace LightSpace
             }
         }
 
-        private ApplicationJob(string station, string target, string digest, bool managed)
+        private ApplicationJob(string station, string target, string digest, bool managed, int widgets, bool pythonProject)
         {
             desktop = station;
             PrivateStation.VerifyCurrent(desktop);
@@ -175,9 +202,18 @@ namespace LightSpace
             }
             if (!Sample(target) && Path.IsPathRooted(target) && !File.Exists(target)) throw new LiveFailure("access");
             string path = Resolve(target);
+            if (pythonProject)
+            {
+                if (path != target || !CodeDocument.IsCode(path)) throw new LiveFailure("scope");
+                CodeProject.CheckDesktop(user);
+            }
             string image = path;
             string args = "";
             DrawForms = Sample(target) || managed;
+            WidgetMajor=widgets;
+            QtWidgets = widgets!=0;
+            if (QtWidgets && (widgets!=5 && widgets!=6 || DrawForms || path!=target || CodeDocument.IsCode(path)))
+                throw new LiveFailure("scope");
             if (managed)
             {
                 if (target != path) throw new LiveFailure("scope");
@@ -200,7 +236,17 @@ namespace LightSpace
                 using (var lease = File.OpenRead(path))
                 {
                     if (Digest(lease) != digest) throw new LiveFailure("image_changed");
-                    var child = DesktopNative.LaunchChild(job, image, args, desktop, Path.GetDirectoryName(path), null);
+                    if (CodeDocument.IsCode(path))
+                    {
+                        if (managed || System.Diagnostics.FileVersionInfo.GetVersionInfo(path).ProductName!="Visual Studio Code")
+                            throw new LiveFailure("unsupported");
+                        Editor=new CodeDocument(this,user.Value,out args,pythonProject,path);
+                    }
+                    DesktopNative.Child child;
+                    using (var widgetLease=QtWidgets ? WidgetRuntime.Pin(path,widgets) : null)
+                        child = Editor != null ? Editor.View.Launch(job,image,args,desktop,Path.GetDirectoryName(path)) :
+                            DesktopNative.LaunchChild(job,image,args,desktop,Path.GetDirectoryName(path),
+                                QtWidgets ? WidgetRuntime.EnvironmentBlock(desktop,self) : null);
                     PrimaryPid = child.pid;
                     try
                     {
@@ -260,7 +306,11 @@ namespace LightSpace
 
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref closed, 1) == 0) LiveCommon.Stop(job);
+            if (Interlocked.Exchange(ref closed, 1) == 0)
+            {
+                try { if (Editor!=null) Editor.Dispose(); }
+                finally { LiveCommon.Stop(job); }
+            }
         }
     }
 }

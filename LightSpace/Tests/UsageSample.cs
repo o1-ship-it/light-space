@@ -57,13 +57,20 @@ namespace LightSpace
             private readonly Task poll;
             private int samples;
             private readonly string name;
-            internal ForegroundCheck(Workspace task)
+            internal ForegroundCheck(Workspace task) : this(task.Engine,()=>LiveProcesses(task)) {}
+
+            // Start after the private worker joins the Job but before the
+            // application is launched. Keep sampling through Job termination.
+            internal ForegroundCheck(SafeFileHandle job)
+                : this("independent job (launch through cleanup)",()=>JobProcesses(job.DangerousGetHandle(),true)) {}
+
+            private ForegroundCheck(string label,Func<int[]> members)
             {
-                name = task.Engine;
+                name = label;
                 poll = Task.Factory.StartNew(delegate {
                     do
                     {
-                        var ours = LiveProcesses(task);
+                        var ours = members();
                         uint pid;
                         if (DesktopNative.GetWindowThreadProcessId(GetForegroundWindow(), out pid) != 0)
                         {
@@ -85,7 +92,7 @@ namespace LightSpace
             }
         }
 
-        private static int[] JobProcesses(IntPtr job)
+        private static int[] JobProcesses(IntPtr job,bool allowEmpty=false)
         {
             const int bytes = 8 + 256 * 8;
             IntPtr data = Marshal.AllocHGlobal(bytes);
@@ -94,7 +101,7 @@ namespace LightSpace
                 int used;
                 if (!QueryInformationJobObject(job, 3, data, bytes, out used)) throw new Exception("Job statistics unavailable");
                 int count = Marshal.ReadInt32(data, 4);
-                if (count < 1 || count > 256) throw new Exception("Unexpected job size");
+                if (count < (allowEmpty ? 0 : 1) || count > 256) throw new Exception("Unexpected job size");
                 int[] ids = new int[count];
                 for (int i = 0; i < count; i++) ids[i] = Marshal.ReadIntPtr(data, 8 + i * IntPtr.Size).ToInt32();
                 return ids;

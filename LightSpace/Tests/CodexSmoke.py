@@ -138,7 +138,7 @@ def smoke(root, engine, isolated=False, candidate=None):
         servers = rpc("mcpServerStatus/list", {})["data"]
         tools = next(s for s in servers if s["name"] == "light_space")["tools"]
         props = tools["request_access"]["inputSchema"]["properties"]
-        check(len(tools) == 34 and "require_agent" in props and "prepare" in props, "Unexpected connector schema")
+        check(len(tools) == 35 and "press_app_control" in tools and "require_agent" in props and "prepare" in props, "Unexpected connector schema")
         thread = rpc("thread/start", dict(cwd=str(home), ephemeral=True, sandbox="read-only",
                                           approvalPolicy="never"))["thread"]["id"]
 
@@ -189,7 +189,7 @@ def smoke(root, engine, isolated=False, candidate=None):
             send(harness, "verify lab")
             expect("finished")
             check(harness.wait(10) == 0, "Lab fixture shutdown failure")
-            print("PASS installed Codex app-server, 34 tools, LightSpaceAgent, lab approval, Python 42, PDF preview and revoke")
+            print("PASS installed Codex app-server, 35 tools, LightSpaceAgent, lab approval, Python 42, PDF preview and revoke")
             return
 
         if engine == "grant":
@@ -513,7 +513,7 @@ def smoke(root, engine, isolated=False, candidate=None):
         expect("finished")
         check(harness.wait(10) == 0, "Fixture shutdown failure")
         print("PASS installed Codex app-server + packaged MCP + private test manager", engine, status["executionIdentity"])
-        print("PASS 34 tools, pending denial, 2-minute grant, identity, read/update/readback, matching PNG, one-frame denial and revoke")
+        print("PASS 35 tools, pending denial, 2-minute grant, identity, read/update/readback, matching PNG, one-frame denial and revoke")
     finally:
         stop(app)
         stop(harness)

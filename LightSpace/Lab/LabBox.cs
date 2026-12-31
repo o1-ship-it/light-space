@@ -205,14 +205,17 @@ namespace LightSpace
                     }
                 }
                 catch (IOException) { }
+                catch (ObjectDisposedException) { }
                 return Encoding.UTF8.GetString(data.ToArray()).Replace('\0','\uFFFD');
             }
         }
 
-        internal Result Run(string exe, string args, string root, string stdin, int timeout, int processes, int outputLimit = 65536, WaitHandle cancel = null)
+        internal Result Run(string exe, string args, string root, string stdin, int timeout, int processes,
+            int outputLimit = 65536, WaitHandle cancel = null, PythonDispatch dispatch = null)
         {
             PrivateStation.VerifyCurrent(desktop);
-            if (cancel != null && cancel.WaitOne(0)) throw new OperationCanceledException();
+            if (cancel != null && cancel.WaitOne(0) || dispatch != null && dispatch.Expired)
+                throw new OperationCanceledException();
             var watch = Stopwatch.StartNew();
             using (var job = CreateJobObject(Zero, null))
             using (var input = new AnonymousPipeServerStream(PipeDirection.Out, HandleInheritability.Inheritable))
@@ -224,17 +227,28 @@ namespace LightSpace
                     memory = (UIntPtr)(512U * 1024 * 1024) };
                 Check(SetInformationJobObject(job, 9, ref limits, Marshal.SizeOf(typeof(Limits))));
                 var child = Start(exe, args, root, job, input, output, errors);
+                bool joined = false;
                 try
                 {
                     input.DisposeLocalCopyOfClientHandle();
                     output.DisposeLocalCopyOfClientHandle();
                     errors.DisposeLocalCopyOfClientHandle();
                     Verify(child.process, job, Scratch(root));
+                    if (dispatch != null) dispatch.BeforeResume();
                     int over = 0;
                     Action cutoff = delegate { Interlocked.Exchange(ref over, 1); TerminateJobObject(job, 9); };
                     var stdout = Task.Run(() => Pump(output, outputLimit, cutoff));
                     var stderr = Task.Run(() => Pump(errors, 32768, cutoff));
-                    Check(ResumeThread(child.thread) != UInt32.MaxValue);
+                    // Include time spent waiting for the manager's answer.
+                    if (cancel != null && cancel.WaitOne(0) || dispatch != null && dispatch.Expired)
+                        throw new OperationCanceledException();
+                    uint previous = ResumeThread(child.thread);
+                    Check(previous != UInt32.MaxValue);
+                    if (dispatch != null)
+                    {
+                        AgentProtocol.Check(previous == 1);
+                        dispatch.Resumed();
+                    }
                     var send = Task.Run(delegate
                     {
                         try { byte[] bytes = Wire.Utf8.GetBytes(stdin); input.Write(bytes, 0, bytes.Length); }
@@ -246,20 +260,16 @@ namespace LightSpace
                     {
                         uint wait = DesktopNative.WaitForSingleObject(child.process, 25);
                         Check(wait == 0 || wait == 258);
-                        if (cancel != null && cancel.WaitOne(0)) failure = "cancelled";
+                        if (cancel != null && cancel.WaitOne(0) || dispatch != null && dispatch.Expired) failure = "cancelled";
                         else if (AccountingFor(job).writeBytes > 32UL * 1024 * 1024) failure = "write_limit";
                         else if (wait == 0) break;
                         else if (watch.ElapsedMilliseconds >= timeout) failure = "timeout";
                         if (failure != null) break;
                     }
                     Check(TerminateJobObject(job, 9));
-                    if (!Task.WaitAll(new Task[] { stdout, stderr, send }, 2500) ||
-                        DesktopNative.WaitForSingleObject(child.process, 2000) != 0) throw new TimeoutException();
-                    for (int i = 0; AccountingFor(job).active != 0; i++)
-                    {
-                        if (i >= 100) throw new TimeoutException("未确认实验进程全部结束。");
-                        Thread.Sleep(10);
-                    }
+                    if (!Task.WaitAll(new Task[] { stdout, stderr, send }, 2500)) throw new TimeoutException();
+                    Join(job, child.process);
+                    joined = true;
                     int code;
                     Check(GetExitCodeProcess(child.process, out code));
                     return new Result { State = over != 0 ? "output_limit" : failure ?? (code == 0 ? "ok" : "error"),
@@ -267,10 +277,32 @@ namespace LightSpace
                 }
                 finally
                 {
-                    TerminateJobObject(job, 9);
-                    DesktopNative.CloseHandle(child.thread);
-                    DesktopNative.CloseHandle(child.process);
+                    try
+                    {
+                        if (dispatch != null && !joined)
+                        {
+                            // A denied, still suspended child also owns handles.
+                            Check(TerminateJobObject(job, 9));
+                            Join(job, child.process);
+                        }
+                        else TerminateJobObject(job, 9);
+                    }
+                    finally
+                    {
+                        DesktopNative.CloseHandle(child.thread);
+                        DesktopNative.CloseHandle(child.process);
+                    }
                 }
+            }
+        }
+
+        private static void Join(SafeFileHandle job, IntPtr process)
+        {
+            if (DesktopNative.WaitForSingleObject(process, 2000) != 0) throw new TimeoutException();
+            for (int i = 0; AccountingFor(job).active != 0; i++)
+            {
+                if (i >= 100) throw new TimeoutException("未确认实验进程全部结束。");
+                Thread.Sleep(10);
             }
         }
 

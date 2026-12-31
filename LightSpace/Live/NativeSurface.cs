@@ -38,7 +38,8 @@ namespace LightSpace
             internal Rect? ObservedBounds;
             internal Choices Options;
             internal int OptionIndex;
-            internal string State;
+            internal string State,PageKey;
+            internal Rect PageBounds;
             internal IntPtr Handle;
             internal string Class, Action, Caption, DocumentTitle;
             internal DialogLabel Label;
@@ -60,6 +61,12 @@ namespace LightSpace
         // exact server PID and all ordinary job/window and frame checks apply.
         private bool ClientDrawing()
         {
+            if (application.QtWidgets)
+            {
+                uint owner;
+                return !application.Local && Tagged(window) && DesktopNative.GetWindowThreadProcessId(window,out owner)!=0 &&
+                    owner==application.PrimaryPid;
+            }
             return application.DrawForms || !application.Local && Tagged(window) &&
                 GetProp(window,"LightSpace.ClientPixels.1")==new IntPtr(1);
         }
@@ -195,13 +202,16 @@ namespace LightSpace
         {
             Check();
             Clear();
+            string buttonSelection = application.QtWidgets && !readOnly && ClientDrawing() ?
+                ManagedFrames.PinWidgetButtons(desktop,window,application.PrimaryPid) : null;
             var items = new List<Map>();
             var hosts = new List<IntPtr>();
             var labels = new List<DialogLabel>();
             bool dialog=!readOnly && ClassOf(window)=="#32770";
             var text = new StringBuilder();
             bool limited = false;
-            string title = TextOf(window, 160), label = "";
+            string binding=readOnly || application.QtWidgets ? null : SelectionTitle(window);
+            string title=binding==null ? TextOf(window,160) : LiveCommon.Clip(binding,160), label="";
             Exception error = null;
             int visits = 0;
             var limit = Stopwatch.StartNew();
@@ -295,6 +305,8 @@ namespace LightSpace
                     Check();
                 }
             }
+            if (application.QtWidgets && !readOnly && ClientDrawing())
+                if (!AppendQtPages(items)) limited=true;
             string all = LiveCommon.Clip(text.ToString(), 500000);
             if (offset < 0 || offset > all.Length || offset < all.Length && Char.IsLowSurrogate(all[offset])) throw new LiveFailure("stale");
             string part = LiveCommon.Clip(all.Substring(offset), LiveCommon.MaxText);
@@ -302,6 +314,16 @@ namespace LightSpace
             var response = new Map { { "site", "后台应用" }, { "title", title }, { "text", part }, { "controls", items.ToArray() },
                 { "nextOffset", end < all.Length ? (int?)end : null }, { "truncated", limited || text.Length > all.Length } };
             DescribeLayout(response,items);
+            MarkPressCandidates(items,buttonSelection);
+            if (binding!=null)
+            {
+                if (!SameWindowTitle(binding)) { Clear(); throw new LiveFailure("stale"); }
+                foreach (var element in controls.Values)
+                {
+                    element.DocumentTitle=binding;
+                    if (element.Access!=null) element.Access.DocumentTitle=binding;
+                }
+            }
             return response;
         }
 
@@ -311,11 +333,21 @@ namespace LightSpace
             Check();
             if (readOnly) throw new LiveFailure("scope");
             Element element;
-            if (!controls.TryGetValue(id, out element) || element.Action != action) throw new LiveFailure("stale");
+            bool press=action=="press";
+            if (!controls.TryGetValue(id, out element) || element.Action != (press?"invoke":action)) throw new LiveFailure("stale");
+            if (press && (application.Local || element.Access==null || element.Access.Pattern!="toggle" || text!=""))
+                throw new LiveFailure("unsupported");
             LiveCommon.CheckText(text);
             controls.Clear();
             keyTargets.Clear();
             menuTargets.Clear();
+            if (!application.QtWidgets && !SameWindowTitle(element.DocumentTitle)) throw new LiveFailure("stale");
+            if (element.PageKey!=null)
+            {
+                if (action!="invoke" || text.Length!=0) throw new LiveFailure("unsupported");
+                SwitchQtPage(element);
+                return;
+            }
             if (element.Options!=null)
             {
                 if (action!="invoke" || text.Length!=0) throw new LiveFailure("unsupported");
@@ -325,36 +357,27 @@ namespace LightSpace
             if (element.Access != null)
             {
                 if (action=="invoke" && text.Length!=0) throw new LiveFailure("unsupported");
-                ActAccessible(element.Access,text);
+                ActAccessible(element.Access,text,press);
                 return;
             }
             var h = element.Handle;
-            if (!Tagged(h) || !EnabledControl(h) ||
-                ClassOf(h) != element.Class || GetWindowLong(h, -16) != element.Style || GetDlgCtrlID(h) != element.Id ||
-                action == "set_text" && !PlainEdit(h, element.Style) ||
-                TextOf(h, action == "invoke" ? 512 : 32000) != element.Caption || !Tagged(h))
-                throw new LiveFailure("stale");
+            if (!NativeCurrent(element)) throw new LiveFailure("stale");
             IntPtr result;
-            // BM_CLICK / WM_SETTEXT are sent only to the bound control. Neither
-            // operation generates system input or calls a focus API.
+            // Both confirmations cross a process boundary. Revalidate the actual
+            // control after each one, even when the handle and bounds survived.
             if (action == "invoke")
             {
                 if (!EligibleButton(element.Class, element.Style) || text.Length != 0) throw new LiveFailure("unsupported");
-                string role;
-                if (element.State.Length!=0 && ButtonState(h,element.Style,out role)!=element.State)
-                    throw new LiveFailure("stale");
                 Confirm();
-                if (!Tagged(h) || !EnabledControl(h) || ClassOf(h)!=element.Class ||
-                    GetWindowLong(h,-16)!=element.Style || GetDlgCtrlID(h)!=element.Id ||
-                    TextOf(h,512)!=element.Caption || element.State.Length!=0 && ButtonState(h,element.Style,out role)!=element.State)
-                    throw new LiveFailure("stale");
+                if (!NativeCurrent(element)) throw new LiveFailure("stale");
                 Confirm();
-                if (!Tagged(h) || !EnabledControl(h) || !SameControlLocation(element)) throw new LiveFailure("stale");
+                if (!NativeCurrent(element)) throw new LiveFailure("stale");
                 if (SendMessageTimeout(h, 0xF5, IntPtr.Zero, (string)null, 0x23, 1200, out result) == IntPtr.Zero)
                     throw new LiveFailure("result");
                 if (element.State.Length!=0)
                 {
                     if (!Tagged(h)) throw new LiveFailure("result");
+                    string role;
                     string updated=ButtonState(h,element.Style,out role);
                     if (updated=="" || (role=="option" ? updated!=Selected : updated==element.State))
                         throw new LiveFailure("result");
@@ -362,32 +385,50 @@ namespace LightSpace
                 // A delivered button message is not proof of its application-specific effect.
                 return;
             }
-            if (action != "set_text" || !Edit(element.Class) || (element.Style & 0x820) != 0 ||
-                !PlainEdit(h, GetWindowLong(h,-16))) throw new LiveFailure("unsupported");
+            if (action != "set_text" || !Edit(element.Class) || (element.Style & 0x820) != 0)
+                throw new LiveFailure("unsupported");
             Confirm();
-            if (!Tagged(h) || !EnabledControl(h) || ClassOf(h)!=element.Class || GetWindowLong(h,-16)!=element.Style ||
-                GetDlgCtrlID(h)!=element.Id || !PlainEdit(h,GetWindowLong(h,-16)) || TextOf(h,32000)!=element.Caption ||
-                !PlainEdit(h,GetWindowLong(h,-16)) || !SameField(element)) throw new LiveFailure("stale");
+            if (!NativeCurrent(element)) throw new LiveFailure("stale");
             Confirm();
-            if (!Tagged(h) || !EnabledControl(h) || !SameControlLocation(element)) throw new LiveFailure("stale");
-            if (element.Class=="AkelEditW" && text==element.Caption) return;
-            if (SendMessageTimeout(h, 12, IntPtr.Zero, text, 0x23, 1100, out result) == IntPtr.Zero || result == IntPtr.Zero ||
-                !Tagged(h) || TextOf(h, 32000).Replace("\r\n","\n") != text.Replace("\r\n","\n")) throw new LiveFailure("result");
-            // AkelEdit's WM_SETTEXT can reset its dirty flag. Save then leaves
-            // the old file unchanged. Keep the change in the application only:
-            // writing to disk remains a separate, explicitly authorized action.
-            if (element.Class=="AkelEditW" && text!=element.Caption)
+            if (!NativeCurrent(element)) throw new LiveFailure("stale");
+            if (element.Class=="AkelEditW")
             {
-                int modified;
-                ConfirmNextStep();
-                if (!Tagged(h) || !EnabledControl(h) || !SameControlLocation(element) ||
-                    ClassOf(h)!=element.Class || !PlainEdit(h,GetWindowLong(h,-16)) ||
-                    TextOf(h,32000).Replace("\r\n","\n")!=text.Replace("\r\n","\n"))
-                    throw new LiveFailure("result");
-                ConfirmNextStep();
-                if (!Tagged(h) || !IntegerMessage(h,0xb9,1,out modified) ||
-                    !IntegerMessage(h,0xb8,0,out modified) || modified==0) throw new LiveFailure("result");
+                ReplaceDocument(element,text);
+                return;
             }
+            if (SendMessageTimeout(h, 12, IntPtr.Zero, text, 0x23, 1100, out result) == IntPtr.Zero || result == IntPtr.Zero)
+                throw new LiveFailure("result");
+            try
+            {
+                // A handler can apply masking during WM_SETTEXT. Never read a
+                // changed or protected field to verify a possibly delivered write.
+                if (NativeBinding(element) && TextOf(h,32001).Replace("\r\n","\n")==text.Replace("\r\n","\n") &&
+                    (application.QtWidgets || SameWindowTitle(element.DocumentTitle)) && NativeBinding(element)) return;
+            }
+            catch (LiveFailure) { }
+            throw new LiveFailure("result");
+        }
+
+        private bool NativeBinding(Element element)
+        {
+            var h=element.Handle;
+            return Valid && Tagged(window) && !IsIconic(window) && Tagged(h) && EnabledControl(h) &&
+                ClassOf(h)==element.Class && GetWindowLong(h,-16)==element.Style && GetDlgCtrlID(h)==element.Id &&
+                SameControlLocation(element) && (element.Action!="set_text" ||
+                (element.Style & 0x820)==0 && PlainEdit(h,element.Style));
+        }
+
+        private bool NativeCurrent(Element element)
+        {
+            if (!NativeBinding(element)) return false;
+            bool edit=element.Action=="set_text";
+            string role;
+            if (edit ? !SameField(element) : element.State.Length!=0 &&
+                ButtonState(element.Handle,element.Style,out role)!=element.State) return false;
+            // Ask for one extra character. A clipped prefix is not enough
+            // evidence to overwrite a longer field or invoke a relabelled button.
+            return NativeBinding(element) && TextOf(element.Handle,edit ? 32001 : 513)==element.Caption &&
+                (application.QtWidgets || SameWindowTitle(element.DocumentTitle)) && NativeBinding(element);
         }
 
         private bool ClientPixels(Rect frame,out Rectangle pixels)
@@ -401,7 +442,7 @@ namespace LightSpace
                 new Rectangle(0,0,frame.Right-frame.Left,frame.Bottom-frame.Top).Contains(pixels);
         }
 
-        private static bool Painted(Bitmap bmp,Rectangle client)
+        internal static bool Painted(Bitmap bmp,Rectangle client)
         {
             // PrintWindow can return TRUE without painting any client pixels.
             // Even a real caption, border and resize handles are not evidence
@@ -420,7 +461,9 @@ namespace LightSpace
             return count > 0 && colors.Count >= 3 && unchanged * 20 < count;
         }
 
-        public Bitmap Capture()
+        public Bitmap Capture() { return Capture(null); }
+
+        internal Bitmap Capture(Action authorize)
         {
             for (int i = 0; i < 4; i++)
             {
@@ -429,10 +472,17 @@ namespace LightSpace
                 Rect r;
                 if (!FrameBounds(out r)) throw new LiveFailure("window");
                 int w = r.Right - r.Left, h = r.Bottom - r.Top;
-                if (w < 20 || h < 20 || w > 4096 || h > 4096 || w * h > 2200000) throw new LiveFailure("pixels");
+                if (w < 20 || h < 20 || !AgentProtocol.FitsFrame(w,h)) throw new LiveFailure("frame_size");
+                if (application.QtWidgets && !ClientDrawing()) throw new LiveFailure("qt_pixels");
                 if (ClientDrawing())
                 {
-                    var drawn = ManagedFrames.Read(desktop, window, new Size(w,h));
+                    Bitmap drawn;
+                    try { drawn=ManagedFrames.Read(desktop,window,new Size(w,h),authorize); }
+                    catch (LiveFailure ex)
+                    {
+                        if (application.QtWidgets && ex.Code=="pixels") throw new LiveFailure("qt_pixels");
+                        throw;
+                    }
                     try
                     {
                         Check();
@@ -453,7 +503,11 @@ namespace LightSpace
                     {
                         graphics.Clear(Color.FromArgb(255,0,251));
                         var dc = graphics.GetHdc();
-                        try { ok = DesktopNative.PrintWindow(window, dc, i % 2 == 0 ? 2u : 0u); }
+                        try
+                        {
+                            if (authorize!=null) authorize();
+                            ok = DesktopNative.PrintWindow(window, dc, i % 2 == 0 ? 2u : 0u);
+                        }
                         finally { graphics.ReleaseHdc(dc); }
                     }
                     Check();
@@ -470,8 +524,8 @@ namespace LightSpace
             throw new LiveFailure("pixels");
         }
 
-        public void Open(int index) { throw new LiveFailure("unsupported"); }
-        public int Scroll(int percent) { throw new LiveFailure("unsupported"); }
+        public void Open(int index,Func<bool> confirm=null) { throw new LiveFailure("unsupported"); }
+        public int Scroll(int percent,Func<bool> confirm=null) { throw new LiveFailure("unsupported"); }
 
         public void Dispose()
         {

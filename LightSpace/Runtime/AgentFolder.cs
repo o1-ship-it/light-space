@@ -171,6 +171,14 @@ namespace LightSpace
             }
         }
 
+        internal void ClearEndpoint()
+        {
+            using (var identity=WindowsIdentity.GetCurrent())
+                if (identity.User!=target) throw new UnauthorizedAccessException();
+            string endpoint=Path.Combine(Home,"code-profile","agent-host","local-endpoint");
+            if (Directory.Exists(endpoint)) RemoveTree(endpoint,0);
+        }
+
         private static void RemoveTree(string path, int depth)
         {
             if (depth > 48) throw new IOException("临时目录层级超出预期。");

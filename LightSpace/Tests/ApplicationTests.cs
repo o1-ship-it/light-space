@@ -19,6 +19,206 @@ namespace LightSpace
             return new Options { Kind = SpaceKind.Application, Program = target, UseAgent = true, AllowCanvas = canvas };
         }
 
+        // Explicit opt-in installed targets. The default diagnostic never
+        // builds a topology. Only --network-canvas creates disposable simulated
+        // devices. Never sign in, accept a license, or adopt a running instance.
+        internal static int NetworkApps(bool drawing=false,bool menus=false,bool keyboard=false,bool configure=false)
+        {
+            string p=Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_PACKET");
+            Check(Path.GetFileName(p)=="PacketTracer.exe","Expected installed lab app");
+            if (!drawing)
+            {
+                string e=Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_ENSP");
+                Check(Path.GetFileName(e)=="eNSP_Client.exe","Expected installed eNSP");
+                try { ApplicationChannel.CheckProgram(e); Console.WriteLine("eNSP preflight passed, launch not attempted"); }
+                catch (LiveFailure ex) { Console.WriteLine("eNSP preflight: "+ex.Code+" (not launched)"); }
+            }
+            else Console.WriteLine("SIMULATED approval, independent test only, two new processes, temporary .pkt");
+            using (var records=drawing ? new AgentFolder(AgentIdentity.Load().Sid,Guid.NewGuid(),Guid.NewGuid(),true) : null)
+            {
+                string path=null, folder=null, digest=null;
+                if (drawing)
+                {
+                    path=Path.Combine(records.Home,"Practice.pkt");
+                    folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"network-"+Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(folder);
+                    Console.WriteLine("QA evidence "+Path.GetFileName(folder));
+                }
+                NetworkRound(p,path,folder,ref digest,menus,keyboard,configure);
+                if (drawing)
+                {
+                    Check(!String.IsNullOrEmpty(digest) && !ApplicationChannel.Running(p),"First process did not release its document");
+                    NetworkRound(p,path,folder,ref digest,menus,keyboard,configure);
+                }
+            }
+            Console.WriteLine(drawing ? "PASS test topology saved and reopened, simulated approvals only" :
+                "DIAGNOSTIC ONLY, no network lab task performed");
+            return 0;
+        }
+
+        private static void NetworkRound(string p,string path,string folder,ref string digest,bool menus,bool keyboard,bool configure)
+        {
+            bool drawing=path!=null, pointer=drawing && digest==null;
+            ApplicationImage image;
+            ApplicationChannel.CheckProgram(p,out image,true);
+            Check(image.Fingerprint==Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_PACKET_SHA256") &&
+                !ApplicationChannel.Running(p),"Need the pinned idle installation");
+            using(var owner=new Coordinator())
+            using(var server=new AccessServer(owner))
+            using(var client=new Client())
+            {
+                Check(SpinWait.SpinUntil(()=>server.Available,3000),"Test pipe unavailable");
+                var pending=client.Tool("request_access",new {mode="application",execution_mode="independent",
+                    require_agent=true,prepare=true,app_name="模拟器",permissions=new[]{"read"},
+                    duration_minutes=3,purpose="检查独立启动提示"});
+                if (drawing) Check(image.Widgets==5,"Qt 5 extension is required for this fixture");
+                var options=new AppEntry("模拟器",p,image.Fingerprint,false,true,drawing ? image.Widgets : 0).Launch(owner.State().Request);
+                owner.Start(options,(string)pending["code"]);
+                var space=owner.State().Space;
+                Check(space.ExecutionIdentity=="light_space_agent" && (!drawing || space.Engine=="qt_widgets"),"Wrong account or engine");
+                using(var watch=new UsageSample.ForegroundCheck(space))
+                {
+                    string id=space.Id;
+                    // A new Qt window can be visible before the event loop responds.
+                    // Retry only the read and never the preceding action.
+                    Func<Map> inspect=delegate {
+                        for(int retry=0;;retry++)
+                        {
+                            try { return client.Tool("inspect_controls",new {workspace_id=id,offset=0}); }
+                            catch(InvalidOperationException ex)
+                            {
+                                if (retry>=3 || !ex.Message.StartsWith("timeout ",StringComparison.Ordinal)) throw;
+                                Thread.Sleep(950);
+                            }
+                        }
+                    };
+                    Func<Map[]> windows=()=>((object[])client.Tool("list_app_windows",new {workspace_id=id})["windows"]).Cast<Map>().ToArray();
+                    const string question="Would you like to run multi-user when application starts?";
+                    Func<Map,bool> matches=page=>String.Equals(((string)page["text"]).Replace("\r","").Trim(),question+"\nYes\nNo",StringComparison.Ordinal);
+                    Func<Map> ready=delegate {
+                        // A splash screen may disappear before the main UI arrives.
+                        // Bind only the unique enabled window of this pinned process.
+                        for(int attempt=0;attempt<18;attempt++)
+                        {
+                            Thread.Sleep(850);
+                            var current=windows();
+                            if (current.Length!=1 || !Equals(current[0]["primary_process"],true) ||
+                                !Equals(current[0]["enabled"],true)) continue;
+                            try
+                            {
+                                if (!Equals(current[0]["selected"],true))
+                                    client.Tool("select_app_window",new {workspace_id=id,window_id=current[0]["window_id"]});
+                                var snapshot=inspect();
+                                if (matches(snapshot) || ((object[])snapshot["controls"]).Length>0) return snapshot;
+                            }
+                            catch(InvalidOperationException ex)
+                            {
+                                if (!ex.Message.StartsWith("choose_window ",StringComparison.Ordinal) &&
+                                    !ex.Message.StartsWith("window_id ",StringComparison.Ordinal)) throw;
+                            }
+                        }
+                        throw new InvalidOperationException("No stable Packet Tracer window");
+                    };
+                    var initial=ready();
+                    bool decline=matches(initial);
+                    var more=client.Tool("request_access",new {workspace_id=id,mode="application",execution_mode="independent",
+                        require_agent=true,permissions=pointer ? new[]{"read","interact","view","pointer"} : new[]{"read","interact","view"},
+                        one_frame=!drawing,duration_minutes=drawing ? 5 : 2,
+                        purpose=!drawing ? "拒绝多人联网，查看工作区列表，切换检查和选择工具" :
+                            pointer ? "拒绝多人联网，创建双机离线测试拓扑并保存到专用临时目录" : "拒绝多人联网，重开刚才保存的临时测试拓扑并核对连接"});
+                    owner.Authorize((string)more["code"],Rights.Read|Rights.View|Rights.Interact|
+                        (pointer ? Rights.Pointer : Rights.None),!drawing);
+                    if (decline)
+                    {
+                        var page=inspect();
+                        Check(matches(page),"Changed startup prompt");
+                        var no=((object[])page["controls"]).Cast<Map>().Single(x=>Equals(x["action"],"invoke") && Equals(x["name"],"No"));
+                        Console.WriteLine("Matched specific multi-user question. Declining once.");
+                        client.Tool("invoke_control",new {workspace_id=id,control_id=no["control_id"]});
+                    }
+                    if (decline) Thread.Sleep(5000);
+                    if (drawing)
+                    {
+                        ready();
+                        digest=new NetworkCanvas(client,id,inspect,windows,path,folder).Run(digest,menus ? owner : null,keyboard,configure);
+                    }
+                    else
+                    {
+                        var page=ready();
+                        var list=windows();
+                        Console.WriteLine("Packet Tracer windows: "+list.Length+" / dialogs: "+list.Count(w=>Equals(w["dialog"],true)));
+                        const string devices="View the workspace as a tabular list of devices and links.";
+                        var items=((object[])page["controls"]).Cast<Map>().ToArray();
+                        Console.WriteLine("Controls: "+items.Length+" / "+String.Join(",",items.GroupBy(x=>x["action"]).Select(g=>g.Key+"="+g.Count())));
+                        string text=Wire.Encode(page);
+                        foreach (string term in new[]{"Login","Log In","Sign In","Agreement","EULA","Skills For All","Networking Academy","登录","许可","multi-user","Logical","Workspace","Cisco Packet Tracer","Guest","offline","username"})
+                            if (text.IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0) Console.WriteLine("Detected: "+term);
+                        if (decline) Check(!matches(page),"Startup dialog unchanged");
+                        var table=items.SingleOrDefault(x=>Equals(x["name"],devices) && Equals(x["role"],"button"));
+                        Check(table!=null && list.Length==1 && Equals(list[0]["primary_process"],true) &&
+                            Equals(list[0]["enabled"],true) && text.Contains("Cisco Packet Tracer"),"No confirmed device list command");
+                        client.Tool("invoke_control",new {workspace_id=id,control_id=table["control_id"]});
+                        Thread.Sleep(1300);
+                        var next=windows();
+                        Console.WriteLine("After table command: windows="+next.Length+" enabled="+next.Count(w=>Equals(w["enabled"],true)));
+                        foreach(var w in next)
+                            if (System.Text.RegularExpressions.Regex.IsMatch((string)w["title"],@"^[a-zA-Z .()-]{1,60}$"))
+                                Console.WriteLine("Window: "+w["title"]+" selected="+w["selected"]);
+                        var result=next.Where(w=>Equals(w["enabled"],true) && !Equals(w["selected"],true)).ToArray();
+                        Check(result.Length==1 && Equals(result[0]["title"],"Workspace List") &&
+                            Equals(result[0]["primary_process"],true),"Workspace List did not appear");
+                        client.Tool("select_app_window",new {workspace_id=id,window_id=result[0]["window_id"]});
+                        var after=inspect();
+                        Check(Equals(after["title"],"Workspace List"),"Wrong selected list");
+                        Console.WriteLine("After: controls="+((object[])after["controls"]).Length+" text length="+after["text"].ToString().Length);
+                        foreach(string term in new[]{"Devices","Links","Device List","Topology","Logical","Network Devices","Workspace","Close","Login","Sign In","Username","Password"})
+                            if (after["text"].ToString().IndexOf(term,StringComparison.OrdinalIgnoreCase)>=0) Console.WriteLine("After: "+term);
+                        var shot=client.Raw("capture_workspace",new {workspace_id=id});
+                        Console.WriteLine("Frame: "+(Equals(Wire.Field(shot,"isError"),true)?
+                            ((Map)((object[])shot["content"])[0])["text"]:"returned, pixels not verified"));
+                        var main=windows().Single(w=>Equals(w["title"],"Cisco Packet Tracer") &&
+                            Equals(w["primary_process"],true) && Equals(w["enabled"],true));
+                        client.Tool("select_app_window",new {workspace_id=id,window_id=main["window_id"]});
+                        const string select="Select (Esc)", examine="Inspect (I)";
+                        Func<Map,string,Map> mode=(s,label)=>((object[])s["controls"]).Cast<Map>().Single(x=>
+                            Equals(x["name"],label) && Equals(x["role"],"checkbox"));
+                        client.Tool("revoke_permission",new{workspace_id=id,permission="view"});
+                        var old=mode(inspect(),examine);
+                        Denied(client.Raw("press_app_control",new {workspace_id=id,control_id=old["control_id"]}),"not_granted");
+                        var extra=client.Tool("request_access",new {workspace_id=id,mode="application",execution_mode="independent",
+                            require_agent=true,permissions=new[]{"read","interact","press"},duration_minutes=1,
+                            purpose="无图按下检查工具，再恢复选择工具"});
+                        owner.Authorize((string)extra["code"],Rights.Read|Rights.Interact|Rights.Press,false);
+                        Denied(client.Raw("press_app_control",new {workspace_id=id,control_id=old["control_id"]}),"inspect_required");
+                        Denied(client.Raw("capture_workspace",new {workspace_id=id}),"not_granted");
+                        foreach(string label in new[]{examine,select})
+                        {
+                            string other=label==select?examine:select;
+                            var before=inspect();
+                            var button=mode(before,label);
+                            Check(Equals(Wire.Field(button,"press_candidate"),true),"Missing tool hint");
+                            Console.WriteLine(label+" baseline: "+button["value"]+" / "+mode(before,other)["value"]);
+                            Check(Equals(button["value"],"未选中") && Equals(mode(before,other)["value"],"已选中"),
+                                "Unexpected initial tool selection");
+                            client.Tool("press_app_control",new {workspace_id=id,control_id=button["control_id"]});
+                            Denied(client.Raw("press_app_control",new {workspace_id=id,control_id=button["control_id"]}),"inspect_required");
+                            Thread.Sleep(400);
+                            var readback=inspect();
+                            Console.WriteLine(label+" observed: "+mode(readback,label)["value"]+" / "+mode(readback,other)["value"]);
+                            Check(Equals(mode(readback,label)["value"],"已选中") && Equals(mode(readback,other)["value"],"未选中"),
+                                "No mutually exclusive tool switch");
+                        }
+                        old=mode(inspect(),examine);
+                        client.Tool("revoke_permission",new {workspace_id=id,permission="interact"});
+                        Denied(client.Raw("press_app_control",new {workspace_id=id,control_id=old["control_id"]}),"not_granted");
+                        Console.WriteLine("PASS workspace list opened, switched back to main, Inspect and Select states verified");
+                    }
+                }
+                owner.Stop("Simulator probe");
+                Check(!owner.State().CleanupFailed,"Simulator cleanup failed");
+            }
+        }
+
         private static string Control(Map page, string name)
         {
             var items = ((object[])page["controls"]).Cast<Map>().ToArray();

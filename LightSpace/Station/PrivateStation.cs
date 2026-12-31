@@ -196,16 +196,34 @@ namespace LightSpace
             }
         }
 
-        private static int Run(AgentIdentity account, bool files, bool lab, bool messages, ref int stage)
+        private static SafeFileHandle StandardToken(AgentIdentity account)
         {
-            string path;
-            SecurityIdentifier labTask = null;
-            using (var token = account.WithCredential(delegate(IntPtr secret)
+            return account.WithCredential(delegate(IntPtr secret)
             {
                 SafeFileHandle handle;
                 if (!LogonUser(AgentIdentity.Name, ".", secret, 2, 0, out handle)) throw new Win32Exception();
                 return handle;
-            }))
+            });
+        }
+
+        // VS Code protects its local endpoint against access by other users.
+        // Only the task account removes this fixed subtree. Never weaken its ACL.
+        private static void ClearEndpoint(AgentIdentity account, AgentFolder folder)
+        {
+            using (var token=StandardToken(account))
+            using (var identity=new WindowsIdentity(token.DangerousGetHandle()))
+            {
+                if (identity.User!=account.Sid || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
+                    throw new UnauthorizedAccessException();
+                using (identity.Impersonate()) folder.ClearEndpoint();
+            }
+        }
+
+        private static int Run(AgentIdentity account, bool files, bool lab, bool messages, ref int stage)
+        {
+            string path;
+            SecurityIdentifier labTask = null;
+            using (var token = StandardToken(account))
             using (var identity = new WindowsIdentity(token.DangerousGetHandle()))
             {
                 if (identity.User != account.Sid || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
@@ -241,6 +259,9 @@ namespace LightSpace
                 // exit. No polling thread, open user handles or system service.
                 using (var input = Console.OpenStandardInput())
                     if (!input.ReadAsync(new byte[1], 0, 1).Wait(TimeSpan.FromMinutes(62))) return 3;
+                // Only the manager can create files outside work in this generated task.
+                if (!files && !lab && File.Exists(Path.Combine(folder.Root,"document","index.js")))
+                    ClearEndpoint(account,folder);
             }
             return 0;
         }

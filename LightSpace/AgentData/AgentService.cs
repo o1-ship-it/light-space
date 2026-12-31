@@ -37,9 +37,9 @@ namespace LightSpace
                         LabService.Serve(stream, request, desktop);
                         return;
                     }
-                    if (current == null && op == "firefox" && desktop != null)
+                    if (current == null && BrowserEngines.Independent(op) && desktop != null)
                     {
-                        LiveServer.Firefox(stream, request, desktop);
+                        LiveServer.IndependentBrowser(stream, request, desktop);
                         return;
                     }
                     Map reply;

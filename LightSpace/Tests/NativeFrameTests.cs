@@ -42,8 +42,63 @@ namespace LightSpace
             }
         }
 
+        private static void CheckFrameCodec()
+        {
+            var size=new Size(2582,1390);
+            Check(AgentProtocol.FitsFrame(2750,1600) && !AgentProtocol.FitsFrame(2751,1600) &&
+                  !AgentProtocol.FitsFrame(4097,1) && !AgentProtocol.FitsFrame(1,0) &&
+                  !AgentProtocol.FitsFrame(Int32.MaxValue,Int32.MaxValue),"Frame guard");
+            using(var image=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+            {
+                using(var g=Graphics.FromImage(image)) g.Clear(Color.FromArgb(12,45,90));
+                image.SetPixel(0,0,Color.Red);
+                image.SetPixel(size.Width-1,size.Height-1,Color.Blue);
+                var data=AgentProtocol.PackPixels(size,image);
+                using(var copy=AgentProtocol.UnpackPixels(size,data))
+                {
+                    Check(copy.Size==size && copy.GetPixel(0,0).ToArgb()==Color.Red.ToArgb() &&
+                          copy.GetPixel(0,7).ToArgb()==Color.FromArgb(12,45,90).ToArgb() &&
+                          copy.GetPixel(size.Width-1,size.Height-1).ToArgb()==Color.Blue.ToArgb() &&
+                          AgentProtocol.PixelDigest(image).SequenceEqual(AgentProtocol.PixelDigest(copy)),
+                          "QHD pixels changed in transit");
+                    copy.SetPixel(0,7,Color.Green);
+                    Check(!AgentProtocol.PixelDigest(image).SequenceEqual(AgentProtocol.PixelDigest(copy)),
+                        "Missed a changed pixel");
+                }
+                foreach(var wrong in new[]{new Size(0,1390),new Size(2582,1389),new Size(2582,1391),new Size(4096,4096)})
+                {
+                    try
+                    {
+                        using(AgentProtocol.UnpackPixels(wrong,data)) throw new InvalidOperationException("Accepted wrong size");
+                    }
+                    catch(InvalidDataException) {}
+                }
+
+                // A noisy, valid-sized image cannot consume arbitrary pipe space.
+                var rect=new Rectangle(Point.Empty,size);
+                var bits=image.LockBits(rect,System.Drawing.Imaging.ImageLockMode.WriteOnly,image.PixelFormat);
+                try
+                {
+                    var random=new Random(570);
+                    var row=new byte[size.Width*4];
+                    for(int y=0;y<size.Height;y++)
+                    {
+                        random.NextBytes(row);
+                        System.Runtime.InteropServices.Marshal.Copy(row,0,IntPtr.Add(bits.Scan0,bits.Stride*y),row.Length);
+                    }
+                }
+                finally { image.UnlockBits(bits); }
+                bool bounded=false;
+                try { AgentProtocol.PackPixels(size,image); }
+                catch(LiveFailure ex) { bounded=ex.Code=="frame_bytes"; }
+                Check(bounded,"Noisy frame escaped the original compressed limit");
+            }
+            Console.WriteLine("PASS QHD codec and bounded size, digest, decompression and wire");
+        }
+
         internal static int NativeFrames()
         {
+            CheckFrameCodec();
             string home=AppDomain.CurrentDomain.BaseDirectory;
             var account=AgentIdentity.Load();
             using (var tree=new AgentFolder(account.Sid,Guid.NewGuid(),Guid.NewGuid(),true))
@@ -85,6 +140,13 @@ namespace LightSpace
                 using (var watch=new UsageSample.ForegroundCheck(w))
                 {
                     Check(w.IsAgent && w.DrawForms && w.ExecutionIdentity=="light_space_agent","Wrong execution identity");
+                    Press(w,"切换大画面");
+                    var large=w.Capture(true);
+                    Check(large.Width*large.Height>2200000,"Large fixture did not grow");
+                    NativeMarker(large,0x197459);
+                    Console.WriteLine("PASS independent large synthetic native client "+large.Width+"x"+large.Height);
+                    Press(w,"切换大画面");
+                    Fails(()=>w.Pointer(large.Ticket,"click",337,144,337,144),"frame_changed");
                     var f=w.Capture(true);
                     File.WriteAllBytes(Path.Combine(home,"NativeStart.png"),f.Png);
                     NativeMarker(f,0x197459);

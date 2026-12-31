@@ -35,6 +35,12 @@ namespace LightSpace
         {
             protected override bool ShowWithoutActivation { get { return true; } }
             internal bool Solid;
+            internal int Prints;
+            protected override void WndProc(ref Message message)
+            {
+                if (message.Msg==0x0317) Prints++;
+                base.WndProc(ref message);
+            }
             internal Sample(Color color)
             {
                 Text = Caption;
@@ -77,6 +83,7 @@ namespace LightSpace
                         }
                         a.Invoke(new Action(delegate
                         {
+                            if (command=="prints") { Console.WriteLine(a.Prints); return; }
                             switch (command)
                             {
                                 case "blue": a.BackColor = Color.RoyalBlue; break;
@@ -95,6 +102,13 @@ namespace LightSpace
                                 case "solidColor": a.Solid = true; a.BackColor = Color.OrangeRed; break;
                                 case "repaint": a.Solid = false; a.BackColor = Color.DarkOrchid; break;
                                 case "recreate": a.Recreate(); break;
+                                case "framed":
+                                    a.FormBorderStyle = FormBorderStyle.FixedSingle;
+                                    a.Solid = true;
+                                    a.BackColor = Color.Black;
+                                    a.Refresh();
+                                    Console.WriteLine(a.Handle.ToInt64());
+                                    return;
                                 default: throw new ArgumentException("unknown test command");
                             }
                             a.Refresh();
@@ -124,7 +138,8 @@ namespace LightSpace
         {
             fixture.StandardInput.WriteLine(command);
             string result = fixture.StandardOutput.ReadLine();
-            Assert(result != null && (command == "protect" || result == "ok"), "fixture control failed");
+            Assert(result != null && (command == "protect" || command=="prints" || command == "framed" ||
+                result == "ok"), "fixture control failed");
             return result;
         }
 
@@ -227,6 +242,21 @@ namespace LightSpace
             using (var blank = WindowLease.Open(Find(fixture, first)))
             {
                 Command(fixture, "black");
+                string log=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"render-attempts");
+                for (int stop=1;stop<=3;stop++)
+                {
+                    int checks=0,before=Int32.Parse(Command(fixture,"prints")),prior=File.ReadAllText(log).Length;
+                    Reject(delegate {
+                        using (blank.Capture(delegate {
+                            if (++checks==stop) throw new FrameException(FrameError.Cancelled);
+                        })) { }
+                    },FrameError.Cancelled);
+                    int rendered=Int32.Parse(Command(fixture,"prints"))-before;
+                    int calls=File.ReadAllText(log).Length-prior;
+                    Assert(checks==stop && calls==stop-1,"Print continued across revocation or new workers reused old grants");
+                    Console.WriteLine("PASS shared print denied at {0}, worker calls {1}, target received {2} WM_PRINT",
+                        stop,calls,rendered);
+                }
                 Reject(delegate { using (blank.Capture()) { } }, FrameError.Blank);
                 Command(fixture, "white");
                 Reject(delegate { using (blank.Capture()) { } }, FrameError.Blank);
@@ -243,6 +273,25 @@ namespace LightSpace
                 Command(fixture, "recreate");
                 Reject(delegate { using (stale.Capture()) { } }, FrameError.InvalidTarget, FrameError.Hidden);
                 Assert(!stale.IsValid, "stale window still valid");
+            }
+            // Use the new handle only after rejecting the old lease. A real
+            // caption must neither rescue a black body nor hide the warning.
+            var outlined = new IntPtr(Int64.Parse(Command(fixture, "framed")));
+            using (var framed = WindowLease.Open(Find(fixture, outlined)))
+            {
+                Reject(delegate { using (framed.Capture()) { } }, FrameError.Blank);
+                Command(fixture, "solidColor");
+                using (var image = framed.Capture())
+                {
+                    int rgb = Color.OrangeRed.ToArgb();
+                    bool border = false;
+                    for (int y = 0; y < image.Height && !border; y++)
+                    for (int x = 0; x < image.Width && !border; x++)
+                        border = image.GetPixel(x, y).ToArgb() != rgb;
+                    Assert(border && image.GetPixel(image.Width / 2, image.Height / 2).ToArgb() == rgb &&
+                        framed.Quality.Contains("单色"), "caption or single-color client warning missing");
+                }
+                Console.WriteLine("PASS framed black client rejected and colored client flagged");
             }
             using (var closed = WindowLease.Open(Find(fixture, second)))
             {

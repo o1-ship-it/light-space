@@ -40,6 +40,46 @@ namespace LightSpace
             }
         }
 
+        // Optional, explicitly selected Google Chrome Headless Shell 159.0.8154.112 win64.
+        // Pin the complete archive, retain notices and extract only to this task's read-only kit directory.
+        internal void PrepareShell(CancellationToken cancel)
+        {
+            const string prefix = "chrome-headless-shell-win64/";
+            const string expected = "7AD3B156FFC0C19E6CB6ECB2767C00B4D97496425D1792688E1A98BED58E8CCD";
+            string to = Path.Combine(folder.Root, "chromium");
+            var file = new FileInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "LightSpace.Chromium.zip"));
+            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint)!=0 || file.Length!=130120919)
+                throw new InvalidOperationException("缺少匹配的 LightSpace.Chromium.zip，未切换浏览器或账户。");
+            using (var input = file.OpenRead())
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+            {
+                if (input.Length!=130120919 || BitConverter.ToString(sha.ComputeHash(input)).Replace("-","")!=expected)
+                    throw new InvalidOperationException("Chromium 运行包校验失败，未启动浏览器。");
+                input.Position = 0;
+                using (var zip = new System.IO.Compression.ZipArchive(input, System.IO.Compression.ZipArchiveMode.Read))
+                foreach (var item in zip.Entries)
+                {
+                    cancel.ThrowIfCancellationRequested();
+                    if (!item.FullName.StartsWith(prefix,StringComparison.Ordinal) || item.FullName.Contains("..") ||
+                        item.FullName.IndexOfAny(new[]{':','\\'})>=0) throw new InvalidDataException();
+                    if (item.Name.Length==0) continue;
+                    string path = Path.GetFullPath(Path.Combine(to,item.FullName.Substring(prefix.Length)));
+                    if (!path.StartsWith(to+"\\",StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException();
+                    Directory.CreateDirectory(Path.GetDirectoryName(path));
+                    using (var src=item.Open())
+                    using (var dst=new FileStream(path,FileMode.CreateNew,FileAccess.Write)) src.CopyTo(dst);
+                }
+            }
+        }
+
+        internal void PrepareDocument() { CodeDocument.Install(folder.Root); }
+
+        internal void PrepareWidgets(int major)
+        {
+            if (!IsValid) throw new LiveFailure("scope");
+            WidgetRuntime.Stage(folder.Root,major);
+        }
+
         internal void CopySample(string digest)
         {
             CopyKit(ApplicationChannel.Worker, ApplicationChannel.Worker, digest);
@@ -124,7 +164,8 @@ namespace LightSpace
                     using (var timer = new Timer(delegate { Interrupt(); }, null, 30000, Timeout.Infinite))
                     {
                         Wire.Write(pipe, Wire.Encode(request), Wire.MaxReply);
-                        var result = LiveServer.Reply(pipe,confirm);
+                        var result = LiveServer.Reply(pipe,confirm,Equals(Wire.Field(request,"op"),"overview"),
+                            Equals(Wire.Field(request,"op"),"gesture"));
                         if (result == null || Volatile.Read(ref interrupted) != 0) throw new IOException();
                         return result;
                     }

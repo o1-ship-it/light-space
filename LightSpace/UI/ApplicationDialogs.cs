@@ -225,7 +225,7 @@ namespace LightSpace
             "向上滚动一格", "向下滚动一格", "向左滚动一格", "向右滚动一格", "跨控件拖动" };
 
         internal PointDialog(Frame source) : base("画面操作",
-            "默认在控件内拖动。「跨控件拖动」限同窗同进程的两个控件，不支持系统文件拖放。核对起点与终点后执行。",
+            "默认在控件内拖动。跨控件限同窗原生控件，Qt 绘制和系统文件拖放不可用。核对起点与终点后执行。",
             "执行一次",920,704)
         {
             if (!LiveCommon.IsId(source.Ticket)) throw new LiveFailure("scope");

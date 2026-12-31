@@ -24,7 +24,19 @@ namespace LightSpace
         private readonly Dictionary<string, Target> ids = new Dictionary<string, Target>();
         private int disposed;
         private string loaded;
-        private sealed class Target { internal string Key, Action; }
+        private sealed class Target
+        {
+            internal string Key,Action;
+            internal Document Page;
+            internal bool Outside;
+        }
+        // Keep these only in the isolated worker. A host name and even a URL
+        // can remain unchanged while a completely different document loads.
+        private sealed class Document
+        {
+            internal string Url,Context,Generation;
+            internal readonly string ScanId=Guid.NewGuid().ToString("N");
+        }
 
         public bool Valid { get { return Volatile.Read(ref disposed) == 0 && route.Valid &&
             (firefox != null ? firefox.Valid : chromium != null && chromium.IsValid); } }
@@ -37,7 +49,8 @@ namespace LightSpace
             CancellationToken startup, bool verification, bool publicHttps = false)
         {
             startup.ThrowIfCancellationRequested();
-            if (engine == "firefox" ? desktop == null : desktop != null || engine != "chrome" && engine != "edge")
+            bool shell = engine == "chromium_shell";
+            if (BrowserEngines.Independent(engine) ? desktop == null : desktop != null || engine != "chrome" && engine != "edge")
                 throw new LiveFailure("scope");
             if (verification && desktop != null) throw new LiveFailure("scope");
             // A cross-site task can reach the known challenge from any start host.
@@ -47,13 +60,13 @@ namespace LightSpace
             demo = "data:text/html;charset=utf-8," + Uri.EscapeDataString(Demo);
             try
             {
-                if (desktop != null)
+                if (desktop != null) PrivateStation.VerifyCurrent(desktop);
+                if (BrowserEngines.Firefox(engine))
                 {
-                    PrivateStation.VerifyCurrent(desktop);
                     var profile = Path.Combine(Path.GetTempPath(), "Firefox-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(profile);
                     File.WriteAllText(Path.Combine(profile, "user.js"), FirefoxPreferences(route.Port), Wire.Utf8);
-                    firefox = new FirefoxTransport(desktop, profile, AllowedRequest);
+                    firefox = new FirefoxTransport(desktop, profile, AllowedRequest, engine == BrowserEngines.WindowedFirefox);
                     route.Bind((a,b) => firefox.Owns(a,b,false));
                     var tab = FirefoxTab();
                     context = (string)tab["context"];
@@ -64,12 +77,13 @@ namespace LightSpace
                 }
                 else
                 {
-                    chromium = new BrowserProtocol(startup, engine == "chrome", route.Port);
+                    chromium = new BrowserProtocol(startup, shell || engine == "chrome", route.Port, desktop);
                     route.Bind((a,b) => FirefoxTransport.VerifySocket(a, b, chromium.Owns));
                 }
                 startup.ThrowIfCancellationRequested();
                 using (startup.Register(route.Dispose)) Open(0);
                 startup.ThrowIfCancellationRequested();
+                if (desktop!=null && hosts.Length==0 && loaded==demo) CheckPrivateDemo();
             }
             catch { Dispose(); throw; }
         }
@@ -143,14 +157,14 @@ namespace LightSpace
             return false;
         }
 
-        private string CheckLocation()
+        private string CheckLocation(Document page=null)
         {
             if (!Valid || loaded == null) throw new LiveFailure("navigation");
             Map data;
-            if (LocalVerification)
+            if (LocalVerification || chromium!=null && route.PublicHttps)
             {
                 var tree=(Map)chromium.Call("Page.getFrameTree", new { })["frameTree"];
-                if (ContainsVerification(tree)) throw new LiveFailure("scope");
+                if (ContainsVerification(tree)) throw new LiveFailure(ChallengeFailure(LocalVerification,route.PublicHttps,true,false));
                 data=(Map)tree["frame"];
             }
             else data = firefox == null ? ChromeFrame() : FirefoxTab();
@@ -158,16 +172,54 @@ namespace LightSpace
             var failed = Wire.Field(data, "unreachableUrl") as string;
             if (failed != null) throw new LiveFailure(FailedNavigation(failed));
             if (VerificationScope.IsChallenge(url))
-                throw new LiveFailure(LocalVerification ? "verification_required" : "verification_scope");
-            if (hosts.Length == 0 && url == demo) return "离线实验页";
-            if (!route.Permitted(url)) throw new LiveFailure("scope");
-            return new Uri(url).IdnHost;
+                throw new LiveFailure(ChallengeFailure(LocalVerification,route.PublicHttps,false,false));
+            bool offline=hosts.Length==0 && url==demo;
+            if (!offline && !route.Permitted(url)) throw new LiveFailure("scope");
+            if (page!=null)
+            {
+                page.Url=url;
+                if (firefox!=null)
+                {
+                    // The default window realm survives same-document edits,
+                    // but not a reload. Ignore our own isolated script realm.
+                    page.Context=context;
+                    var result=firefox.Command("script.getRealms",new { context, type="window" });
+                    foreach (Map window in AgentProtocol.Items(Wire.Field(result,"realms"),64))
+                    {
+                        if (!Equals(Wire.Field(window,"context"),context) ||
+                            !Equals(Wire.Field(window,"type"),"window") || Wire.Field(window,"sandbox")!=null) continue;
+                        if (page.Generation!=null) throw new LiveFailure("stale");
+                        page.Generation=AgentProtocol.Text(Wire.Field(window,"realm"),512);
+                    }
+                }
+                else
+                {
+                    page.Context=Wire.Field(data,"id") as string;
+                    page.Generation=Wire.Field(data,"loaderId") as string;
+                }
+                if (String.IsNullOrEmpty(page.Generation) || String.IsNullOrEmpty(page.Context))
+                    throw new LiveFailure("stale");
+            }
+            return offline ? "离线实验页" : new Uri(url).IdnHost;
         }
 
-        public void Open(int index)
+        private void SameDocument(Document original)
+        {
+            var current=new Document();
+            try
+            {
+                CheckLocation(current);
+                if (current.Url!=original.Url || current.Context!=original.Context ||
+                    current.Generation!=original.Generation) throw new LiveFailure("stale");
+            }
+            catch { ids.Clear(); throw; }
+        }
+
+        public void Open(int index,Func<bool> confirm=null)
         {
             if (index < 0 || index >= Math.Max(1, route.Sites.Length)) throw new LiveFailure("scope");
             var url = hosts.Length == 0 ? demo : route.Sites[index].AbsoluteUri;
+            if (confirm!=null && !confirm()) throw new LiveFailure("expired");
             ids.Clear();
             loaded = null;
             string host=hosts.Length==0 ? null : route.Sites[index].IdnHost;
@@ -246,19 +298,21 @@ namespace LightSpace
 
         public Map Inspect(int offset)
         {
-            var host = CheckLocation();
             ids.Clear();
-            var result = Wire.Decode(Script(Scan, LinkScope, offset.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            var page=new Document();
+            var host=CheckLocation(page);
+            var result=Wire.Decode(Script(Scan,LinkScope,offset.ToString(System.Globalization.CultureInfo.InvariantCulture),page.ScanId));
             if (result == null || result.ContainsKey("error")) throw new LiveFailure("result");
+            SameDocument(page);
             result["site"] = host;
             foreach (Map item in AgentProtocol.Items(result["controls"], LiveCommon.MaxControls))
             {
                 var id = Guid.NewGuid().ToString("N");
-                ids.Add(id, new Target { Key = (string)item["key"], Action = (string)item["action"] });
+                ids.Add(id,new Target { Key=(string)item["key"], Action=(string)item["action"], Page=page,
+                    Outside=Equals(Wire.Field(item,"requires_scroll"),true) });
                 item.Remove("key");
                 item["control_id"] = id;
             }
-            if (CheckLocation() != host) { ids.Clear(); throw new LiveFailure("stale"); }
             return result;
         }
 
@@ -272,29 +326,49 @@ namespace LightSpace
             Target target;
             if (!ids.TryGetValue(id, out target) || target.Action != action) throw new LiveFailure("stale");
             LiveCommon.CheckText(text);
-            CheckLocation();
             ids.Clear();
+            SameDocument(target.Page);
+            if (target.Outside) throw new LiveFailure("requires_scroll");
             if (confirm == null) throw new LiveFailure("expired");
-            string state = CallScript(confirm, Apply, target.Key, action, text, LinkScope);
+            string state = CallScript(confirm, Apply, target.Key, action, text, LinkScope, target.Page.ScanId);
             if (state != "ok") throw new LiveFailure(state == "scope" ? "scope" : state == "stale" ? "stale" : "result");
         }
 
-        public int Scroll(int percent)
+        public int Scroll(int percent,Func<bool> confirm=null)
         {
             if (percent < 0 || percent > 100) throw new LiveFailure("scope");
-            CheckLocation();
+            var page=new Document();
+            CheckLocation(page);
             ids.Clear();
-            return Int32.Parse(Script(ScrollFn, percent.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-                System.Globalization.CultureInfo.InvariantCulture);
+            if (Script(PrepareScroll,page.ScanId)!="ready") throw new LiveFailure("stale");
+            SameDocument(page);
+            var position=CallScript(delegate {
+                if (confirm!=null && !confirm()) return false;
+                SameDocument(page);
+                return true;
+            },ScrollFn,percent.ToString(System.Globalization.CultureInfo.InvariantCulture),page.ScanId);
+            SameDocument(page);
+            if (position=="stale") throw new LiveFailure("stale");
+            return Int32.Parse(position,System.Globalization.CultureInfo.InvariantCulture);
         }
 
-        public Bitmap Capture()
+        // Partial methods are absent from normal builds. The dedicated
+        // offline checks link a fixed fixture into the test agent only.
+        partial void CheckPrivateDemo();
+        partial void CheckNavigationRace();
+
+        public Bitmap Capture() { return Capture(null); }
+
+        internal Bitmap Capture(Action authorize)
         {
-            var host = CheckLocation();
+            var page=new Document();
+            CheckLocation(page);
+            CheckNavigationRace();
+            if (authorize!=null) authorize();
             Map result = firefox != null
                 ? firefox.Command("browsingContext.captureScreenshot", new { context, origin = "viewport" })
                 : chromium.Call("Page.captureScreenshot", new { format = "png", fromSurface = true });
-            if (CheckLocation() != host) throw new LiveFailure("stale");
+            SameDocument(page);
             var bytes = AgentProtocol.Bytes(result["data"], 6 * 1024 * 1024);
             using (var input = new MemoryStream(bytes))
             using (var image = new Bitmap(input))

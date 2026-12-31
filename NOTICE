@@ -7,6 +7,17 @@ This project includes Light Capture, distributed under the MIT License.
 Original project: https://github.com/o1-ship-it/light-capture
 See LightCapture/LICENSE and LightCapture/NOTICE.
 
+Optional Windows Qt Widgets support
+  The LightSpace extension in LightSpace/Adapters/QtWidgets is built from
+  project sources. It uses the Qt plug-in interface and dynamically links
+  the application's own Qt Core, Gui and Widgets libraries. This build
+  does not ship the Qt SDK, the application's Qt DLLs or the application.
+  Qt is copyright The Qt Company Ltd. and other contributors, available
+  under applicable commercial or open-source licenses including LGPLv3.
+  https://doc.qt.io/qt-6/licensing.html
+  https://www.gnu.org/licenses/lgpl-3.0.html
+  Preserve upstream licenses when distributing Qt components separately.
+
 Local builds with the optional Lab feature contain third-party software.
 The LightSpace MIT license applies to our code only. Keep upstream notices,
 licenses and applicable distribution terms with the supplied components.

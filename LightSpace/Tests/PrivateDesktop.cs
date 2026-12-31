@@ -52,7 +52,7 @@ namespace LightSpace
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, Name(key));
         }
 
-        internal PrivateDesktop(string key, bool create, int scale, bool agent = false, bool lab = false)
+        internal PrivateDesktop(string key, bool create, int scale, bool agent = false, bool lab = false, bool consent=false)
         {
             name = Name(key);
             if (create)
@@ -65,7 +65,7 @@ namespace LightSpace
             try
             {
                 string exe = Application.ExecutablePath;
-                var mode = !create ? "--private-fixture" : lab ? "--private-ui-lab" : agent ? "--private-ui-agent" : "--private-ui";
+                var mode = !create ? "--private-fixture" : consent ? "--private-consent" : lab ? "--private-ui-lab" : agent ? "--private-ui-agent" : "--private-ui";
                 var args = new StringBuilder("\"" + exe + "\" " + mode + " " + key + " " + scale);
                 var settings = new Startup { Size = Marshal.SizeOf(typeof(Startup)), Desktop = @"WinSta0\" + name };
                 Child info;
@@ -104,7 +104,7 @@ namespace LightSpace
 
         internal static int Run(string[] args)
         {
-            if (args.Length == 2 && (args[0] == "--ui" || args[0] == "--ui-agent" || args[0] == "--ui-lab"))
+            if (args.Length == 2 && (args[0] == "--ui" || args[0] == "--ui-agent" || args[0] == "--ui-lab" || args[0]=="--ui-consent"))
             {
                 int scale = Int32.Parse(args[1]);
                 if (scale != 100 && scale != 125 && scale != 150 && scale != 200) throw new ArgumentException();
@@ -113,7 +113,7 @@ namespace LightSpace
                 string folder = Output(key);
                 Directory.CreateDirectory(folder);
                 int result;
-                using (var host = new PrivateDesktop(key, true, scale, args[0] == "--ui-agent", args[0] == "--ui-lab")) result = host.Wait();
+                using (var host = new PrivateDesktop(key, true, scale, args[0] == "--ui-agent", args[0] == "--ui-lab",args[0]=="--ui-consent")) result = host.Wait();
                 string log = Path.Combine(folder, "report.txt");
                 if (File.Exists(log)) Console.WriteLine(File.ReadAllText(log, Encoding.UTF8));
                 else result = 1;
@@ -141,11 +141,13 @@ namespace LightSpace
             int dpi = Int32.Parse(args[2]);
             if (dpi != 100 && dpi != 125 && dpi != 150 && dpi != 200) return 1;
             if (args[0] == "--private-fixture") return UITests.Fixture(args[1]);
-            if (args[0] != "--private-ui" && args[0] != "--private-ui-agent" && args[0] != "--private-ui-lab") return 1;
+            if (args[0] != "--private-ui" && args[0] != "--private-ui-agent" && args[0] != "--private-ui-lab" && args[0]!="--private-consent") return 1;
             using (var log = new StreamWriter(Path.Combine(Output(args[1]), "report.txt"), false, Encoding.UTF8))
             {
                 log.AutoFlush = true;
-                try { return UITests.Run(args[1], dpi, log, args[0] == "--private-ui-agent", args[0] == "--private-ui-lab"); }
+                try {
+                    if (args[0]=="--private-consent") return PermissionTests.ApprovalDisplay(args[1],dpi,log);
+                    return UITests.Run(args[1], dpi, log, args[0] == "--private-ui-agent", args[0] == "--private-ui-lab"); }
                 catch (Exception ex) { log.WriteLine(ex); return 1; }
             }
         }

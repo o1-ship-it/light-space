@@ -109,7 +109,7 @@ namespace LightSpace
                 return !handle.IsInvalid && LiveCommon.IsProcessInJob(handle.DangerousGetHandle(), job, out member);
         }
 
-        internal FirefoxTransport(string station, string profile, Func<string, bool> permit)
+        internal FirefoxTransport(string station, string profile, Func<string, bool> permit, bool windowed)
         {
             desktop = station;
             PrivateStation.VerifyCurrent(desktop);
@@ -119,10 +119,11 @@ namespace LightSpace
             try
             {
 #if WINDOWED_FIREFOX
-                string args = "-no-remote -new-instance -wait-for-browser -profile \"" + profile +
-#else
-                string args = "-no-remote -new-instance -wait-for-browser -headless -profile \"" + profile +
+                // Keep the historical diagnostic build switch.
+                windowed = true;
 #endif
+                string args = "-no-remote -new-instance -wait-for-browser " +
+                    (windowed ? "" : "-headless ") + "-profile \"" + profile +
                     "\" -window-size 1152,800 --remote-debugging-port 0 about:blank";
                 process = DesktopNative.LaunchChild(job, executable, args, desktop, Path.GetTempPath(), null).process;
                 string config = Path.Combine(profile, "WebDriverBiDiServer.json");
@@ -165,15 +166,15 @@ namespace LightSpace
                     !String.Equals(profile, (string)capabilities["moz:profile"], StringComparison.OrdinalIgnoreCase))
                     throw new LiveFailure("port");
                 PrivateStation.VerifyCurrent(desktop);
-#if WINDOWED_FIREFOX
-                if (!Equals(Wire.Field(capabilities, "moz:headless"), false)) throw new LiveFailure("launch");
-                RequireBrowserWindow((int)capabilities["moz:processID"]);
-#endif
+                if (windowed)
+                {
+                    if (!Equals(Wire.Field(capabilities, "moz:headless"), false)) throw new LiveFailure("launch");
+                    RequireBrowserWindow((int)capabilities["moz:processID"]);
+                }
             }
             catch { Dispose(); throw; }
         }
 
-#if WINDOWED_FIREFOX
         // BiDi provides the page. A window on a noninteractive station need not be
         // visible, and having an HWND does not prove that its content rendered.
         private delegate bool Visitor(IntPtr hwnd, IntPtr data);
@@ -210,7 +211,6 @@ namespace LightSpace
             }
             throw new LiveFailure("window");
         }
-#endif
 
         private async Task Send(int id, string method, object body)
         {

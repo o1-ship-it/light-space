@@ -209,17 +209,22 @@ namespace LightSpace
 
         // Only the local operator or a fixed internal backend chooses the executable.
         // This is not exposed to MCP. Never use the shell, elevation or handle inheritance.
-        internal static Child LaunchChild(SafeFileHandle job, string path, string args, string desktopPath, string root, string block)
+        internal static Child LaunchChild(SafeFileHandle job, string path, string args, string desktopPath, string root, string block,
+            AnonymousPipeServerStream commands = null, AnonymousPipeServerStream replies = null)
         {
             if (!Path.IsPathRooted(path) || path.IndexOf('"') >= 0 || String.IsNullOrEmpty(desktopPath) ||
                 desktopPath.IndexOf(@"\LightSpace_", StringComparison.Ordinal) < 1)
                 throw new ArgumentException("无效的后台启动参数。");
+            bool withPipes = commands != null;
+            if (withPipes != (replies != null) || withPipes && (!commands.CanWrite || !replies.CanRead))
+                throw new ArgumentException("Expected one command pipe and one reply pipe.");
+            int attributesNeeded = withPipes ? 2 : 1;
             var startup = new StartupEx();
             startup.basic.size = Marshal.SizeOf(typeof(StartupEx));
             startup.basic.desktop = desktopPath;
             var command = new StringBuilder("\"" + path + "\"" + (String.IsNullOrEmpty(args) ? "" : " " + args));
             IntPtr size = IntPtr.Zero;
-            InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
+            InitializeProcThreadAttributeList(IntPtr.Zero, attributesNeeded, 0, ref size);
             if (size == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
             IntPtr attributes = IntPtr.Zero, jobs = IntPtr.Zero, environment = IntPtr.Zero;
             bool held = false, initialized = false;
@@ -228,10 +233,10 @@ namespace LightSpace
                 // Assign at creation, so a broker crash cannot strand a suspended process.
                 job.DangerousAddRef(ref held);
                 attributes = Marshal.AllocHGlobal(size);
-                jobs = Marshal.AllocHGlobal(IntPtr.Size);
+                jobs = Marshal.AllocHGlobal(IntPtr.Size * (withPipes ? 3 : 1));
                 if (block != null) environment = Marshal.StringToHGlobalUni(block);
                 Marshal.WriteIntPtr(jobs, job.DangerousGetHandle());
-                if (!InitializeProcThreadAttributeList(attributes, 1, 0, ref size))
+                if (!InitializeProcThreadAttributeList(attributes, attributesNeeded, 0, ref size))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 initialized = true;
                 startup.attributes = attributes;
@@ -239,8 +244,19 @@ namespace LightSpace
                 if (!UpdateProcThreadAttribute(attributes, 0, new IntPtr(jobList), jobs, new IntPtr(IntPtr.Size),
                                                IntPtr.Zero, IntPtr.Zero))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
+                // Only the new document editor gets the two client ends. No job,
+                // broker pipe, window station or desktop handle is inherited.
+                if (withPipes)
+                {
+                    var ends = IntPtr.Add(jobs, IntPtr.Size);
+                    Marshal.WriteIntPtr(ends, commands.ClientSafePipeHandle.DangerousGetHandle());
+                    Marshal.WriteIntPtr(ends, IntPtr.Size, replies.ClientSafePipeHandle.DangerousGetHandle());
+                    if (!UpdateProcThreadAttribute(attributes, 0, new IntPtr(0x20002), ends,
+                        new IntPtr(2 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero))
+                        throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
                 Child child;
-                if (!CreateProcess(path, command, IntPtr.Zero, IntPtr.Zero, false, extendedStartup | unicode | noConsole,
+                if (!CreateProcess(path, command, IntPtr.Zero, IntPtr.Zero, withPipes, extendedStartup | unicode | noConsole,
                                    environment, root, ref startup, out child))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
                 CloseHandle(child.thread);

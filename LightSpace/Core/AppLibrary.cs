@@ -13,28 +13,42 @@ namespace LightSpace
     internal sealed class AppEntry
     {
         internal readonly string Name, Program, Digest;
-        internal readonly bool Draw, Messages;
-        internal AppEntry(string name,string program,string digest=null,bool draw=false,bool messages=false)
+        internal readonly bool Draw, Messages, PythonProject;
+        internal readonly int Widgets;
+        internal AppEntry(string name,string program,string digest=null,bool draw=false,bool messages=false,int widgets=0,bool pythonProject=false)
         {
-            Name=name; Program=program; Digest=digest; Draw=draw; Messages=messages;
+            Name=name; Program=program; Digest=digest; Draw=draw; Messages=messages; Widgets=widgets; PythonProject=pythonProject;
+        }
+
+        internal bool IndependentOnly { get { return Draw || Widgets!=0 || PythonProject; } }
+
+        // The filename scope must be visible before a long installation path.
+        internal string Offer(bool independent)
+        {
+            if (!independent && IndependentOnly) return "仅限独立账户  ·  "+Detail;
+            if (independent && CodeDocument.IsCode(Program))
+                return (PythonProject ? "main.py 和 input.txt · 运行另审" : "仅 LightSpace.txt")+
+                    " · 临时扩展，任务结束清除    "+Program;
+            return Detail;
         }
 
         internal Options Launch(Proposal request)
         {
             if (request==null || request.Mode!="application" || !request.AllowsIdentity(request.RequireAgent) ||
-                !request.RequireAgent && (request.ExecutionMode!="current_user" || Draw) ||
+                !request.RequireAgent && (request.ExecutionMode!="current_user" || IndependentOnly) ||
                 !String.Equals(Name,request.AppName,StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("启动申请与本机应用不匹配。");
             return new Options { Kind=SpaceKind.Application, UseAgent=request.RequireAgent, Program=Program,
-                ProgramDigest=Digest, ManagedDrawing=Draw, FrameworkMessages=Messages,
+                ProgramDigest=Digest, ManagedDrawing=Draw, Widgets=Widgets, PythonProject=PythonProject, FrameworkMessages=Messages && !(request.RequireAgent && CodeDocument.IsCode(Program)),
                 // The job can support a later pointer request. Authorization is still
                 // checked per grant and frame by the coordinator, never persisted.
-                AllowCanvas=true, Minutes=request.Minutes };
+                AllowCanvas=!(request.RequireAgent && CodeDocument.IsCode(Program)), Minutes=request.Minutes };
         }
 
         internal string Detail
         {
-            get { return Digest==null ? "轻境预设" : (Draw ? ".NET 绘制  " : Messages ? "消息兼容  " : "") + Program; }
+            get { return Digest==null ? "轻境预设" : (PythonProject ? "独立账户 · main.py 和 input.txt · 运行另审  " : Draw ? ".NET 绘制  " : Widgets!=0 ? "Qt "+Widgets+" 绘制及对话框  " : "") +
+                (Messages ? "消息兼容  " : "") + Program; }
         }
     }
 
@@ -82,7 +96,8 @@ namespace LightSpace
             foreach (Map row in (object[])data["items"])
             {
                 var app=new AppEntry((string)row["name"],(string)row["program"],(string)row["digest"],
-                    (bool)row["draw"],(bool)row["messages"]);
+                    (bool)row["draw"],(bool)row["messages"],row.ContainsKey("widgets")?(int)row["widgets"]:0,
+                    row.ContainsKey("pythonProject") && (bool)row["pythonProject"]);
                 Validate(app);
                 if (result.Count>=32 || result.Any(x=>Same(x.Name,app.Name))) throw new InvalidDataException();
                 result.Add(app);
@@ -95,7 +110,9 @@ namespace LightSpace
             if (!Operation.ValidAlias(app.Name) || builtIn.Any(x=>Same(x.Name,app.Name)))
                 throw new ArgumentException("名称需为 1 到 40 个字，不能与内置名称重复。");
             if (String.IsNullOrEmpty(app.Program) || app.Program.Length>240 || !Path.IsPathRooted(app.Program) ||
-                app.Digest==null || app.Digest.Length!=64 || !app.Digest.All(Uri.IsHexDigit) || app.Draw && app.Messages)
+                app.Digest==null || app.Digest.Length!=64 || !app.Digest.All(Uri.IsHexDigit) ||
+                app.PythonProject && (app.Draw || app.Messages || app.Widgets!=0 || !CodeDocument.IsCode(app.Program)) ||
+                app.Draw && (app.Messages || app.Widgets!=0) || app.Widgets!=0 && app.Widgets!=5 && app.Widgets!=6)
                 throw new InvalidDataException("请重新选择并核对程序。");
         }
 
@@ -118,7 +135,7 @@ namespace LightSpace
         private void Write(List<AppEntry> items)
         {
             var data=Wire.Encode(new { items=items.Select(x=>new {name=x.Name,program=x.Program,
-                digest=x.Digest,draw=x.Draw,messages=x.Messages}).ToArray() });
+                digest=x.Digest,draw=x.Draw,messages=x.Messages,widgets=x.Widgets,pythonProject=x.PythonProject}).ToArray() });
             byte[] bytes=ProtectedData.Protect(Encoding.UTF8.GetBytes(data),entropy,DataProtectionScope.CurrentUser);
             if (bytes.Length>65536) throw new InvalidOperationException("应用库已满。");
             var directory=Directory.CreateDirectory(Path.GetDirectoryName(file));

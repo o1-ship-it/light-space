@@ -12,8 +12,8 @@ namespace LightSpace
     internal sealed class BrowserOffer
     {
         internal readonly string Engine, Site, Port;
-        internal bool Verification { get { return Engine!="firefox" && VerificationScope.Supports(new[]{Site}); } }
-        internal string Name { get { return Engine=="firefox" ? "Firefox" : Engine=="edge" ? "Edge" : "Chrome"; } }
+        internal bool Verification { get { return !BrowserEngines.Independent(Engine) && VerificationScope.Supports(new[]{Site}); } }
+        internal string Name { get { return BrowserEngines.Description(Engine); } }
         internal string Route { get { return Port==null ? "直连" : "代理 127.0.0.1:"+Port; } }
         private BrowserOffer(string engine,string site,string port)
         {
@@ -72,10 +72,10 @@ namespace LightSpace
         {
             if (request==null || request.Mode!="browser") return null;
             if (request.ExecutionMode=="independent" && request.AllowsIdentity(true) &&
-                request.StartUrl!=null && request.BrowserEngine==null)
+                request.StartUrl!=null && (request.BrowserEngine==null || BrowserEngines.ExplicitIndependent(request.BrowserEngine)))
             {
                 try { BrowserTask.Validate(request.StartUrl); } catch (ArgumentException) { return null; }
-                return new BrowserOffer("firefox",request.StartUrl,LocalPort());
+                return new BrowserOffer(request.BrowserEngine??"firefox",request.StartUrl,LocalPort());
             }
             if (request.ExecutionMode!="current_user" || !request.AllowsIdentity(false)) return null;
             var pref=Local();
@@ -89,10 +89,10 @@ namespace LightSpace
 
         internal Options Launch(Proposal request)
         {
-            bool agent=Engine=="firefox";
+            bool agent=BrowserEngines.Independent(Engine);
             if (request==null || request.Mode!="browser" || !request.AllowsIdentity(agent) ||
                 request.ExecutionMode!=(agent?"independent":"current_user") ||
-                (agent ? request.BrowserEngine!=null || request.StartUrl!=Site :
+                (agent ? (request.BrowserEngine??"firefox")!=Engine || request.StartUrl!=Site :
                  request.BrowserEngine!=null && (request.BrowserEngine!=Engine || request.StartUrl!=Site)))
                 throw new InvalidOperationException("申请已经变化，请重新核对。");
             if (Port!=null && Port!=LocalPort())
