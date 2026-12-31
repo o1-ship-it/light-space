@@ -150,8 +150,17 @@ namespace LightSpace
                             case "inspect":
                                 AgentProtocol.Keys(request, "op", "offset");
                                 int offset=AgentProtocol.Number(request["offset"],0,500000);
-                                if (editor!=null) app.CheckEditor();
-                                reply.Add("page",editor==null ? surface.Inspect(offset) : editor.Inspect(offset));
+                                if (editor==null) reply.Add("page",surface.Inspect(offset));
+                                else
+                                {
+                                    try
+                                    {
+                                        app.CheckEditor(true);
+                                        reply.Add("page",editor.Inspect(offset));
+                                        if (!project) app.CheckEditor();
+                                    }
+                                    catch { editor.Invalidate(); throw; }
+                                }
                                 break;
                             case "press":
                             case "invoke":

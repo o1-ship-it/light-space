@@ -85,9 +85,95 @@ namespace LightSpace
             protected override bool ShowWithoutActivation { get { return true; } }
         }
 
+        // Mutate actual HMENUs on the owning UI thread. WinForms setters can
+        // rebuild a menu and accidentally test only handle replacement.
+        private sealed class GuardMenuForm : Form
+        {
+            [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)]
+            private struct Entry
+            {
+                internal uint Size, Mask, Type, State, Id;
+                internal IntPtr Sub, Checked, Unchecked, Data;
+                internal string Text;
+                internal uint Length;
+                internal IntPtr Bitmap;
+            }
+
+            [DllImport("user32.dll")] private static extern IntPtr GetMenu(IntPtr h);
+            [DllImport("user32.dll")] private static extern IntPtr GetSubMenu(IntPtr menu,int position);
+            [DllImport("user32.dll")] private static extern uint GetMenuItemID(IntPtr menu,int position);
+            [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+            private static extern bool SetMenuItemInfo(IntPtr menu,uint position,bool byPosition,[In] ref Entry entry);
+
+            private IntPtr root, popup;
+            private uint first, second;
+            private int receivedA, receivedB;
+            private bool renamed;
+
+            protected override void WndProc(ref Message message)
+            {
+                // Count actual menu messages even when a disabled parent or
+                // WinForms would suppress the corresponding Click handler.
+                if (root!=IntPtr.Zero && message.Msg==0x111 && message.LParam==IntPtr.Zero)
+                {
+                    if (message.WParam.ToInt64()==first && !renamed) receivedA++;
+                    else receivedB++;
+                }
+                base.WndProc(ref message);
+            }
+
+            private static bool Set(IntPtr menu,uint position,string text,uint? state=null)
+            {
+                var entry=new Entry {Size=(uint)Marshal.SizeOf(typeof(Entry)),Text=text,
+                    Length=text==null ? 0u : (uint)text.Length,Mask=(text==null ? 0u : 0x40u) |
+                    (state.HasValue ? 1u : 0u),State=state.GetValueOrDefault()};
+                return SetMenuItemInfo(menu,position,true,ref entry);
+            }
+
+            private bool Attached()
+            {
+                return root!=IntPtr.Zero && popup!=IntPtr.Zero && GetMenu(Handle)==root &&
+                    GetSubMenu(root,0)==popup && first!=second && first>0 && first<0xf000 && second>0 &&
+                    second<0xf000 && GetMenuItemID(popup,0)==first && GetMenuItemID(popup,1)==second;
+            }
+
+            internal string ChangeMenu(string action)
+            {
+                const string save="&Save A\tCtrl+S";
+                if (action=="menuStart")
+                {
+                    root=GetMenu(Handle);
+                    popup=GetSubMenu(root,0);
+                    first=GetMenuItemID(popup,0);
+                    second=GetMenuItemID(popup,1);
+                    receivedA=receivedB=0;
+                }
+                if (!Attached()) return "recreated";
+                bool ok;
+                switch (action)
+                {
+                    case "menuStart": case "menuRestore":
+                        renamed=false;
+                        ok=Set(root,0,"Record",0) && Set(popup,0,save) && Set(popup,1,"Other",0);
+                        break;
+                    case "menuText": renamed=true; ok=Set(popup,0,"&Save B\tCtrl+S"); break;
+                    case "menuRaw": ok=Set(popup,0,save+" "); break;
+                    case "menuParent": ok=Set(root,0,null,3); break;
+                    case "menuPath": ok=Set(root,0,"Other record"); break;
+                    case "menuMnemonic": ok=Set(popup,1,"Sa&ve A\tCtrl+S"); break;
+                    case "menuShortcut": ok=Set(popup,1,"&Save A\tCtrl+T"); break;
+                    case "menuSuffix": ok=Set(popup,1,"Save A(&A)\tCtrl+S"); break;
+                    case "menuLiteral": ok=Set(popup,1,"&&Save A\tCtrl+S"); break;
+                    case "menuState": return receivedA+" "+receivedB;
+                    default: return "unknown";
+                }
+                return ok && Attached() ? "ok" : "recreated";
+            }
+        }
+
         private static void GuardWindow(string home)
         {
-            using (var main=new Form {Text="Guard main",ClientSize=new Size(490,320),
+            using (var main=new GuardMenuForm {Text="Guard main",ClientSize=new Size(490,320),
                 AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.Manual,Location=new Point(45,50)})
             using (var other=new GuardCard {Text="Card A",ClientSize=new Size(215,150),
                 AutoScaleMode=AutoScaleMode.None,StartPosition=FormStartPosition.Manual,Location=new Point(590,50)})
@@ -104,14 +190,17 @@ namespace LightSpace
                 edit.Written=delegate { writes[active]++; };
                 EventHandler save=delegate { clicks++; saves[active]++; records[active]=edit.Text; };
                 button.Click+=save;
-                main.Menu=new MainMenu(new[]{new MenuItem("Record",new[]{new MenuItem("Save",save)})});
+                main.Menu=new MainMenu(new[]{new MenuItem("Record",new[]{new MenuItem("Save",save),
+                    new MenuItem("Other",delegate { saves[1]++; }) {Enabled=false}})});
                 main.Controls.AddRange(new Control[]{edit,button});
                 other.Controls.AddRange(new Control[]{content,marker});
                 main.Shown+=delegate { other.Show(); timer.Start(); };
                 timer.Tick+=delegate
                 {
                     foreach (string action in new[]{"reset","mask","lock","change","caption","after",
-                        "short","longA","longB","docA","docB","suffixA","suffixB","records","status"})
+                        "short","longA","longB","docA","docB","suffixA","suffixB","records","status",
+                        "menuStart","menuRestore","menuText","menuRaw","menuParent","menuPath",
+                        "menuMnemonic","menuShortcut","menuSuffix","menuLiteral","menuState"})
                     {
                         string signal=Path.Combine(home,action+".request");
                         if (!File.Exists(signal)) continue;
@@ -145,7 +234,7 @@ namespace LightSpace
                                 if (edit.Text!=records[active]) edit.Text=records[active];
                                 break;
                         }
-                        string state="ok";
+                        string state=action.StartsWith("menu",StringComparison.Ordinal) ? main.ChangeMenu(action) : "ok";
                         if (action=="status")
                         {
                             string value=edit.Text;

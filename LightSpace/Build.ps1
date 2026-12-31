@@ -154,7 +154,7 @@ if ($CheckBuild) {
     if ($BrowserChecks) { $widgetResources += '/define:LIGHTSPACE_BROWSER_CHECKS' }
     $checks = @('IntegrationTests.cs','AgentAcceptance.cs','AgentReaderTests.cs','AgentProtocolTests.cs','CodexFixture.cs',
         'UITests.cs','ConsentDisplayTests.cs','ApplicationTests.cs','NetworkCanvasTests.cs','PortableEditorTests.cs','AkelPageTests.cs','IntentEditor.cs','SharedWindowTests.cs','RealSharedTests.cs','InputTests.cs','QtTests.cs','QalPress.cs','ApplicationAccess.cs','BackgroundTests.cs','MixedTests.cs','NativeFrameTests.cs','WidgetTests.cs','WidgetLiveTests.cs','ApplicationUI.cs','LabUITests.cs','LabTests.cs','LabFileTests.cs','IdentityUITests.cs','PrivateDesktop.cs','ReaderSafetyTests.cs','DocumentationCheck.cs',
-        'PermissionTests.cs','CodeProjectTests.cs','LiveTests.cs','LiveSpeed.cs','BrowserControlChecks.cs','UsageSample.cs') | ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'Tests') $_ }
+        'PermissionTests.cs','DeliveryTests.cs','CodeProjectTests.cs','LiveTests.cs','LiveSpeed.cs','BrowserControlChecks.cs','UsageSample.cs') | ForEach-Object { Join-Path (Join-Path $PSScriptRoot 'Tests') $_ }
     Build-LightSpaceTarget 'IdentityProbe.exe' 'LightSpace.IdentityProbe' ($common + (Join-Path $PSScriptRoot 'Tests\IdentityProbe.cs')) @('/nowarn:0649')
     Build-LightSpaceTarget 'FixtureAdmin.exe' 'LightSpace.FixtureControls' @((Join-Path $PSScriptRoot 'Desktop\DesktopNative.cs'),(Join-Path $PSScriptRoot 'Tests\FixtureControls.cs')) @('/target:winexe',('/win32manifest:' + (Join-Path $PSScriptRoot 'Setup\Account.manifest')))
     Build-LightSpaceTarget 'FixtureQt.exe' 'LightSpace.FixtureQt' @((Join-Path $PSScriptRoot 'Desktop\DesktopNative.cs'),(Join-Path $PSScriptRoot 'Tests\FixtureQt.cs')) @('/target:winexe')

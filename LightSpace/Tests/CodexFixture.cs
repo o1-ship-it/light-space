@@ -14,10 +14,11 @@ namespace LightSpace
             if (!ok) throw new InvalidOperationException("Codex fixture contract failed.");
         }
 
+        private static TextWriter signals;
         private static void Signal(string value)
         {
-            Console.WriteLine(value);
-            Console.Out.Flush();
+            signals.WriteLine(value);
+            signals.Flush();
         }
 
         private static int RunLab(Coordinator owner, AccessServer server)
@@ -202,6 +203,10 @@ namespace LightSpace
                 !root.Parent.Name.StartsWith(prefix, StringComparison.Ordinal) ||
                 !Guid.TryParseExact(root.Parent.Name.Substring(prefix.Length), "N", out id)) return 2;
 
+            // Keep the line protocol separate from diagnostic logs such as
+            // optional job-lifetime sampling during teardown.
+            signals=Console.Out;
+            Console.SetOut(Console.Error);
             using (var watchdog = new Timer(delegate { Environment.Exit(51); }, null, 90000, Timeout.Infinite))
             using (var owner = new Coordinator())
             using (var server = new AccessServer(owner))

@@ -216,9 +216,11 @@ namespace LightSpace
                 if (args.Length==1 && args[0]=="--network-apps") return ApplicationTests.NetworkApps();
                 if (args.Length==1 && args[0]=="--code-project") return PermissionTests.ProjectTask();
                 if (args.Length==1 && args[0]=="--code-document") return PermissionTests.CodeTask();
+                if (args.Length==1 && args[0]=="--code-recovery") return PermissionTests.CodeTask(true);
                 if (args.Length==1 && args[0]=="--shell-public") return PermissionTests.PublicBrowser(true,true);
                 if (args.Length==1 && args[0]=="--agent-public") return PermissionTests.PublicBrowser(true);
                 if (args.Length==1 && args[0]=="--browser-public") return PermissionTests.PublicBrowser();
+                if (args.Length==1 && args[0]=="--delivery") return PermissionTests.DeliveryTests();
                 if (args.Length==1 && args[0]=="--closure") return PermissionTests.StatusAfterRelease();
                 bool smoke = args.Length == 1 && args[0] == "--agent-note";
                 bool agent = smoke || (args.Length == 1 && args[0] == "--agent");

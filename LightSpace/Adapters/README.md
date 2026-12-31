@@ -7,7 +7,7 @@
 | 测试对象 | 开发环境 | 实际结果 |
 | --- | --- | --- |
 | Packet Tracer 8.2.2 | Qt 5.15.2 MSVC x64，Windows SDK，MSVC x64 工具 | 工具栏、标签页、图形场景、连接、IP 配置、保存与重开后模拟 ICMP |
-| Qalculate! 6.11.2 | Qt 6.9.1 MinGW x64，匹配的 MinGW 工具链 | 操作计算面板并核对算式结果区域 |
+| Qalculate! Windows 5.13.2（运行库 Qt 6.11.2） | 用 Qt 6.9.1 MinGW x64 和匹配的 MinGW 工具链编译扩展 | 操作计算面板并核对算式结果区域 |
 
 在源码仓库根目录用 PowerShell 构建。下面的路径为示例。只编其中一套时，保留该套参数即可。普通构建不嵌入原生 Qt 扩展。需要实验室运行包时，先按源码仓库的 `DEVELOPMENT.md` 准备。
 
@@ -18,7 +18,7 @@ $out = 'bin/qt-local-' + [Guid]::NewGuid().ToString('N')
   -Qt6Root 'C:\Qt\6.9.1\mingw_64' -QtMinGW 'C:\Qt\Tools\mingw1310_64\bin'
 ```
 
-测试构建另加 `-CheckBuild` 并换一个输出目录。Qt 5 需 5.15 系列，Qt 6 需 6.9 或以上。轻境根据应用目录内的 Core、Gui、Widgets 和运行库初筛兼容性。编译器、ABI 或插件加载限制仍可能导致失败。只应使用来源可信且许可允许的开发文件及目标程序。自行分发时核对 [NOTICE](../NOTICE) 和依赖许可证。
+测试构建另加 `-CheckBuild` 并换一个输出目录。Qt 5 需 5.15 系列，Qt 6 需 6.9 或以上。轻境根据应用目录内的 Core、Gui、Widgets 和运行库初筛兼容性。编译器、ABI 或插件加载限制仍可能导致失败。只应使用来源可信且许可允许的开发文件及目标程序。自行分发时核对 [NOTICE](https://github.com/o1-ship-it/light-space/blob/main/NOTICE) 和依赖许可证。
 
 应用库中启用匹配的扩展后，新任务可按需绘制 QWidget 客户区，或在唯一可用的 QGraphicsView 上单独取画布。隐藏、重建、坐标变化、授权已过期等情况会导致拒绝。无法保证视频、OpenGL、WebEngine、非 Qt 子窗口或外部进程的内容可用。不能用桌面截图补缺。详细步骤见[独立账户使用说明](../Independent.md)。
 

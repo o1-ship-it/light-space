@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using Map=System.Collections.Generic.Dictionary<string,object>;
 
 namespace LightSpace
@@ -35,17 +36,27 @@ namespace LightSpace
         [DllImport("user32.dll",EntryPoint="PostMessageW")]
         private static extern bool PostCommand(IntPtr h,uint msg,IntPtr w,IntPtr l);
 
+        // Keep exact captions and positions private. Display labels elide
+        // whitespace and cannot identify a row or its ancestors.
+        private struct MenuStep
+        {
+            internal IntPtr Menu, Sub;
+            internal uint Position, Id, State, Type;
+            internal string Raw;
+        }
+
         private sealed class MenuCommand
         {
-            internal IntPtr Window, Main, Parent;
-            internal uint Number, Position, State;
-            internal string Label, Title, Shortcut, WidgetTicket;
+            internal IntPtr Window, Main;
+            internal uint Number, State;
+            internal string Label, Title, Shortcut, WidgetTicket, DisplayPath;
+            internal MenuStep[] Route;
             internal readonly Stopwatch Age=Stopwatch.StartNew();
             internal bool Same(MenuCommand other)
             {
-                return Window==other.Window && Main==other.Main && Parent==other.Parent && Number==other.Number &&
-                    Position==other.Position && State==other.State && Label==other.Label && Title==other.Title &&
-                    Shortcut==other.Shortcut;
+                return Window==other.Window && Main==other.Main && Number==other.Number &&
+                    State==other.State && Label==other.Label && Title==other.Title &&
+                    Shortcut==other.Shortcut && Route.SequenceEqual(other.Route);
             }
         }
         private readonly Dictionary<string,MenuCommand> menuTargets=new Dictionary<string,MenuCommand>();
@@ -71,29 +82,73 @@ namespace LightSpace
         private sealed class MenuSnapshot
         {
             private readonly List<MenuCommand> entries=new List<MenuCommand>();
+            private readonly MenuStep[] route=new MenuStep[9];
             private readonly HashSet<IntPtr> visited=new HashSet<IntPtr>();
             private readonly Dictionary<uint,int> counts=new Dictionary<uint,int>();
             private readonly Stopwatch watch=Stopwatch.StartNew();
             private int total;
             private IntPtr buffer;
 
-            internal MenuCommand[] Read(IntPtr h,IntPtr main,string title)
+            // Ignore access-key markers and accelerator hints for ambiguity
+            // only. An escaped && still denotes a visible ampersand.
+            private static string DisplayName(string raw)
+            {
+                int tab=raw.IndexOf('\t');
+                string name=(tab<0 ? raw : raw.Substring(0,tab)).Trim();
+                int suffix=name.Length-4;
+                if (suffix>0 && name[suffix+1]=='&' && Char.IsLetterOrDigit(name[suffix+2]) &&
+                    (name[suffix]=='(' && name[suffix+3]==')' || name[suffix]=='（' && name[suffix+3]=='）'))
+                    name=name.Substring(0,suffix).TrimEnd();
+                var text=new StringBuilder();
+                for (int i=0;i<name.Length;i++)
+                {
+                    if (name[i]!='&') text.Append(name[i]);
+                    else if (i+1<name.Length && name[i+1]=='&') { text.Append('&'); i++; }
+                }
+                return text.ToString().Trim();
+            }
+
+            private MenuStep ReadStep(IntPtr menu,uint i)
+            {
+                var row=new MenuEntry {Size=(uint)Marshal.SizeOf(typeof(MenuEntry)),Mask=0x147,Text=buffer,Length=256};
+                if (watch.ElapsedMilliseconds>1500 || !GetMenuItemInfo(menu,i,true,ref row) || row.Length>255)
+                    throw new LiveFailure("menu");
+                return new MenuStep { Menu=menu,Position=i,Sub=row.Sub,Id=row.Id,State=row.State,
+                    Type=row.Type,Raw=Marshal.PtrToStringUni(buffer,(int)row.Length) };
+            }
+
+            internal MenuCommand[] Read(IntPtr h,IntPtr main,string title,MenuCommand final=null)
             {
                 buffer=Marshal.AllocHGlobal(514);
                 try
                 {
-                    Scan(h,main,main,title,"",0,true);
-                    return entries.Where(x=>counts[x.Number]==1)
+                    Scan(h,main,main,title,"","",0,true);
+                    var list=entries.GroupBy(x=>x.DisplayPath,StringComparer.OrdinalIgnoreCase)
+                        .Where(g=>g.Count()==1).Select(g=>g.Single()).Where(x=>counts[x.Number]==1)
                         .GroupBy(x=>x.Label,StringComparer.OrdinalIgnoreCase).Where(g=>g.Count()==1)
                         .Select(g=>g.Single()).Take(192).ToArray();
+                    if (final!=null)
+                    {
+                        if (!list.Any(final.Same)) throw new LiveFailure("menu");
+                        // The selected branch may precede hundreds of siblings.
+                        // Follow it again from the attached root, never a stale submenu.
+                        var current=GetMenu(h);
+                        foreach (var step in final.Route)
+                        {
+                            if (current!=step.Menu || !step.Equals(ReadStep(current,step.Position)))
+                                throw new LiveFailure("menu");
+                            current=step.Sub;
+                        }
+                    }
+                    return list;
                 }
                 finally { Marshal.FreeHGlobal(buffer); }
             }
 
-            private void Scan(IntPtr h,IntPtr main,IntPtr menu,string title,string path,int depth,bool active)
+            private void Scan(IntPtr h,IntPtr main,IntPtr menu,string title,string path,string display,int depth,bool active)
             {
                 var header=new MenuHeader { Size=(uint)Marshal.SizeOf(typeof(MenuHeader)),Mask=0x10 };
-                if (depth>=9 || !visited.Add(menu) || !GetMenuInfo(menu,ref header)) throw new LiveFailure("menu");
+                if (depth>=route.Length || !visited.Add(menu) || !GetMenuInfo(menu,ref header)) throw new LiveFailure("menu");
                 // MNS_NOTIFYBYPOS uses a different dispatch protocol.
                 active=active && (header.Style & 0x08000000)==0;
                 int count=GetMenuItemCount(menu);
@@ -101,22 +156,22 @@ namespace LightSpace
                 total+=count;
                 for(uint i=0;i<count;i++)
                 {
-                    var row=new MenuEntry {Size=(uint)Marshal.SizeOf(typeof(MenuEntry)),Mask=0x147,Text=buffer,Length=256};
-                    if (watch.ElapsedMilliseconds>1500 || !GetMenuItemInfo(menu,i,true,ref row) || row.Length>255)
-                        throw new LiveFailure("menu");
-                    string raw=Marshal.PtrToStringUni(buffer,(int)row.Length);
+                    var row=route[depth]=ReadStep(menu,i);
+                    string raw=row.Raw;
                     string caption=raw.Replace("\t","    ").Trim();
-                    bool available=active && row.Length>0 && row.Length<255 && (row.State&3)==0 &&
+                    string name=DisplayName(raw);
+                    bool available=active && name.Length>0 && raw.Length<255 && (row.State&3)==0 &&
                         (row.Type & (0x800|0x100|4))==0 && caption.Length>0 && Operation.ProgramText(caption,240) &&
                         !caption.Any(Char.IsControl);
                     string label=path.Length==0 ? caption : path+"  ›  "+caption;
-                    if(row.Sub!=IntPtr.Zero) { Scan(h,main,row.Sub,title,label,depth+1,available); continue; }
+                    string key=display.Length==0 ? name : display+"  ›  "+name;
+                    if(row.Sub!=IntPtr.Zero) { Scan(h,main,row.Sub,title,label,key,depth+1,available); continue; }
                     int previous;
                     counts.TryGetValue(row.Id,out previous);
                     counts[row.Id]=previous+1;
                     if (!available || row.Id==0 || row.Id>=0xf000 || label.Length>240) continue;
-                    entries.Add(new MenuCommand { Window=h,Title=title,Main=main,Parent=menu,
-                        Position=i,Label=label,Number=row.Id,State=row.State,Shortcut=MenuShortcut(raw) });
+                    entries.Add(new MenuCommand { Window=h,Title=title,Main=main,Route=route.Take(depth+1).ToArray(),
+                        DisplayPath=key,Label=label,Number=row.Id,State=row.State,Shortcut=MenuShortcut(raw) });
                 }
             }
         }
@@ -163,14 +218,25 @@ namespace LightSpace
             if (reply!="queued") throw new LiveFailure("result");
         }
 
-        private MenuCommand[] ReadCommands()
+        private bool CurrentMenu(MenuCommand item)
+        {
+            return item.Window==window && item.Age.ElapsedMilliseconds<=60000 &&
+                IsWindowEnabled(window) && GetMenu(window)==item.Main;
+        }
+
+        private MenuCommand[] ReadCommands(MenuCommand expected=null)
         {
             Check();
             if (readOnly) throw new LiveFailure("scope");
+            if (expected!=null && (application.QtWidgets || !CurrentMenu(expected))) throw new LiveFailure("menu");
             if (application.QtWidgets) return ReadWidgetCommands();
             var main=GetMenu(window);
             if(main==IntPtr.Zero || !IsWindowEnabled(window)) return new MenuCommand[0];
+            if (expected!=null && expected.Main!=main) throw new LiveFailure("menu");
             string title=SelectionTitle(window);
+            Check();
+            if (!IsWindowEnabled(window) || GetMenu(window)!=main || expected!=null && expected.Title!=title)
+                throw new LiveFailure("menu");
             var list=new MenuSnapshot().Read(window,main,title);
             Check();
             if (!IsWindowEnabled(window) || GetMenu(window)!=main || !SameWindowTitle(title))
@@ -196,21 +262,18 @@ namespace LightSpace
             Clear();
             Disarm();
             if (item.WidgetTicket!=null) { InvokeWidgetMenu(item); return; }
-            if (item.Age.ElapsedMilliseconds>60000 || !ReadCommands().Any(item.Same)) throw new LiveFailure("menu");
+            if (!ReadCommands(item).Any(item.Same)) throw new LiveFailure("menu");
+            Confirm();
+            if (!ReadCommands(item).Any(item.Same)) throw new LiveFailure("menu");
             Confirm();
             Check();
-            if (item.Age.ElapsedMilliseconds>60000 || item.Window!=window || GetMenu(window)!=item.Main ||
-                !IsWindowEnabled(window) || !ReadCommands().Any(item.Same)) throw new LiveFailure("menu");
-            Confirm();
-            Check();
-            // After potentially slow title/structure reads and the last grant
-            // check, recheck the leaf without a synchronous call to the app.
-            var row=new MenuEntry {Size=(uint)Marshal.SizeOf(typeof(MenuEntry)),Mask=0x107};
-            if (!SameWindowTitle(item.Title) || item.Age.ElapsedMilliseconds>60000 ||
-                GetMenu(window)!=item.Main || !IsWindowEnabled(window) ||
-                !GetMenuItemInfo(item.Parent,item.Position,true,ref row) || row.Id!=item.Number ||
-                row.State!=item.State || row.Sub!=IntPtr.Zero || (row.Type & (0x800|0x100|4))!=0)
+            // Both confirmation and the synchronous title read can change
+            // the menu. Check the complete, unambiguous path after both.
+            if (!CurrentMenu(item) || !SameWindowTitle(item.Title) || !CurrentMenu(item))
                 throw new LiveFailure("menu");
+            new MenuSnapshot().Read(window,item.Main,item.Title,item);
+            Check();
+            if (!CurrentMenu(item)) throw new LiveFailure("menu");
             // Use only the current enabled entry, never an ID from a client.
             // A command may open a modal dialog, so report queuing only.
             if (!PostCommand(window,0x111,new IntPtr(item.Number),IntPtr.Zero)) throw new LiveFailure("result");

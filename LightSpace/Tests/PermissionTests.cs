@@ -103,6 +103,59 @@ namespace LightSpace
             Console.WriteLine("PASS amendment deadline, both withdrawal orders, grant expiry, timely and late refusal");
         }
 
+        private static void ColdApprovalTray()
+        {
+            int loops=0;
+            ManagerForm.RunApprovalLoop(false,delegate { throw new Exception("Unexpected standby icon"); },
+                delegate { throw new Exception("Unexpected tray failure"); },delegate { ++loops; });
+            Check(loops==1,"Skipped the hidden approval loop");
+
+            foreach (int failures in new[]{0,1,Int32.MaxValue})
+            {
+                int icons=0, alerts=0;
+                loops=0;
+                var log=new List<string>();
+                Action show=delegate {
+                    if (++icons<=failures) throw new System.ComponentModel.Win32Exception(5);
+                };
+                ManagerForm.RunApprovalLoop(true,show,log.Add,delegate { ++loops; });
+                Check(loops==1 && icons==1 && log.Count==(failures==0 ? 0 : 1),"Standby icon blocked startup");
+
+                long tick=0;
+                using (var owner=new Coordinator(()=>Interlocked.Read(ref tick)))
+                {
+                    var peer=new Connection();
+                    var ask=Wire.Decode(Wire.Encode(new {mode="application",prepare=true,purpose="核对样本",
+                        require_agent=true,permissions=new[]{"read"},duration_minutes=3}));
+                    Check(!(owner.Invoke(peer,"request_access",ask) is ToolFailure),"Cold request rejected");
+                    var notice=new ManagerForm.ApprovalNotice();
+                    Action<string,string> alert=delegate(string title,string body) {
+                        Check(body.Contains(peer.Code),"Wrong cold notification");
+                        ++alerts;
+                    };
+                    bool persistent=failures==Int32.MaxValue;
+                    foreach (long at in new long[]{0,1999,2000,5999,6000,119999})
+                    {
+                        Interlocked.Exchange(ref tick,at);
+                        var state=owner.State();
+                        bool sent=notice.TrySend(state,at,show,alert,log.Add);
+                        int expected=persistent && at>=6000 ? 4 : persistent && at>=2000 ? 3 : 2;
+                        Check(sent==(!persistent && at==0) && icons==expected && alerts==(persistent ? 0 : 1),
+                            "Cold retry budget or duplicate notification");
+                        Check(!state.Approved && state.Space==null && state.Rights==Rights.None &&
+                            state.Code==peer.Code && peer.Until==120000,"Tray changed approval or deadline");
+                    }
+                    Check(log.Count==(persistent ? 3 : failures) && log.All(line=>!line.Contains(peer.Code)),
+                        "Missing, repeated or identifying tray failure record");
+                    Interlocked.Exchange(ref tick,120000);
+                    owner.Invoke(peer,"get_workspace_status",new Map());
+                    Check(peer.Released && peer.EndReason=="expired" && !peer.Approved &&
+                        peer.Rights==Rights.None && owner.State().Space==null,"Cold approval did not expire safely");
+                }
+            }
+            Console.WriteLine("PASS simulated cold tray skip, first failure, persistent failure, bounded retries and expiry");
+        }
+
         private static void NotificationAfterOpen()
         {
             bool visible=true;
@@ -153,6 +206,7 @@ namespace LightSpace
         {
             BrowserRoutes();
             ModePolicy();
+            ColdApprovalTray();
             NotificationAfterOpen();
             RevokeAtChangeDeadline();
             long tick=100;
@@ -579,8 +633,28 @@ namespace LightSpace
             return bytes;
         }
 
-        internal static int CodeTask()
+        private static bool injectReopen;
+        internal static void TestReopenFailures(string folder)
         {
+            if (!injectReopen) return;
+            // Only the QA manager can inject these two errors into its disposable extension.
+            string path=Path.Combine(folder,"index.js");
+            string source=File.ReadAllText(path);
+            const string start="async function single(root) {", effect="await open();";
+            int declaration=source.IndexOf(start,StringComparison.Ordinal);
+            int first=source.IndexOf(effect,StringComparison.Ordinal);
+            int last=source.LastIndexOf(effect,StringComparison.Ordinal);
+            Check(declaration>=0 && first>declaration && last>first &&
+                source.IndexOf(effect,first+effect.Length,StringComparison.Ordinal)==last,"Reopen test anchors");
+            source=source.Insert(last+effect.Length," if (trial===4) throw Error('edit');")
+                .Insert(last,"if (++trial===3) throw Error('edit'); ")
+                .Insert(declaration+start.Length," let trial=0;");
+            File.WriteAllText(path,source,Wire.Utf8);
+        }
+
+        internal static int CodeTask(bool faults=false)
+        {
+            injectReopen=faults;
             CodeViewChecks();
             string path=Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_CODE");
             string digest=Environment.GetEnvironmentVariable("LIGHTSPACE_TEST_CODE_SHA256");
@@ -701,7 +775,22 @@ namespace LightSpace
                     string expired=control(inspect(),"invoke");
                     inspect();
                     Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=expired}),"stale");
-                    client.Tool("invoke_control",new {workspace_id=id,control_id=control(inspect(),"invoke")});
+                    if (faults)
+                    {
+                        foreach (bool opened in new[]{false,true})
+                        {
+                            string candidate=control(inspect(),"invoke");
+                            Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=candidate}),"partial");
+                            Reject(client.Raw("invoke_control",new {workspace_id=id,control_id=candidate}),"inspect_required");
+                            var fresh=inspect();
+                            Check(((object[])fresh["controls"]).Length==(opened?2:1) &&
+                                Equals(fresh["text"],saved) && File.ReadAllText(target)==saved &&
+                                Wire.Encode(space.AppWindows()).Contains(CodeDocument.FileName)==opened,
+                                "Unexpected tab or content after reopen fault");
+                            Console.WriteLine("PASS failed "+(opened?"after":"before")+" showing tab, fresh read consistent, no replay");
+                        }
+                    }
+                    else client.Tool("invoke_control",new {workspace_id=id,control_id=control(inspect(),"invoke")});
                     var revived=inspect();
                     Check(((object[])revived["controls"]).Length==2 && Equals(revived["text"],saved) &&
                         File.ReadAllText(target)==saved,"Unverified restoration");

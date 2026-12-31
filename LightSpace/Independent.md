@@ -82,7 +82,7 @@ $out = 'bin/acceptance/local-' + [guid]::NewGuid().ToString('N')
 | --code-project | 同 --code-document，另需本地实验室运行包 | 双文件、部分完成恢复、拒绝未保存提交、运行报错与修正、独立核对、撤权与停止 |
 | --serial-books | 独立新目录用 -CheckBuild -SerialBooks 编译，Firefox 与测试指定 AkelPad 归档 | 在离线测试页筛选和复核，关闭浏览器授权后用新任务编辑并重开核对 |
 | --portable-editor | LIGHTSPACE_TEST_AKELPAD_ZIP 为测试指定的 AkelPad 归档 | 整词替换、保存、撤销与重做、提交前后中断、只读新进程重开 |
-| --qal-press | LIGHTSPACE_TEST_QALCULATE_ZIP 指向固定 SHA-256 的 Qalculate! 5.13.0 便携归档 | 按下数字进制工具，真正打开后即撤权，核对 17 × 23 的八进制 607、十进制 391、十六进制 187 |
+| --qal-press | LIGHTSPACE_TEST_QALCULATE_ZIP 指向固定 SHA-256 的 [Qalculate! Windows 5.13.2 便携归档](https://github.com/Qalculate/qalculate-qt/releases/expanded_assets/v5.13.0)（Qt 前端发布页 5.13.0，随包 Qt6Core 6.11.2） | 按下数字进制工具，真正打开后即撤权，核对 17 × 23 的八进制 607、十进制 391、十六进制 187 |
 | --qt-press | 测试构建直接放在 bin 的一级子目录，需项目内嵌 Python 缓存，三份依赖可指定 LIGHTSPACE_TEST_QT_CACHE 离线目录，缺省使用 PyPI。均校验固定摘要 | 在专用 Qt 测试窗中核对静态与动态遮挡、同名、临界过期、正常按钮和移除遮挡后的事件 |
 | --network-apps | LIGHTSPACE_TEST_PACKET 为 PacketTracer.exe 全路径，LIGHTSPACE_TEST_PACKET_SHA256 为大写摘要，LIGHTSPACE_TEST_ENSP 为 eNSP_Client.exe 全路径 | Packet Tracer 8.2.2 空白任务检查。仅在匹配已知多人联网提示时选择 No，不登录、不接受协议、不启动网络设备。eNSP 只读执行清单，要求提权时拒绝 |
 | --network-edit | 同上，另需 Qt 5 扩展 | 含 --network-canvas 与 --network-menus 的图形验证，再单独申请键盘，完成临时 .pkt 保存、重开、画布与端口核对 |

@@ -202,8 +202,8 @@ namespace LightSpace
             string ack=Path.Combine(home,action+".ack");
             File.WriteAllText(Path.Combine(home,action+".request"),"");
             string data=ReceiveAck(ack,action);
-            Check(data!="recreated" && (action=="status" || action=="records" || data=="ok"),
-                "Changed handle in "+action);
+            Check(data!="recreated" && (action=="status" || action=="records" || action=="menuState" || data=="ok"),
+                "Fixture mutation failed or changed handle in "+action);
             return data;
         }
 
@@ -259,6 +259,58 @@ namespace LightSpace
             change("reset");
         }
 
+        private static void MenuGuards(Workspace app,Func<string,string> change)
+        {
+            int failures=0;
+            foreach (string action in new[]{"menuText","menuRaw","menuParent","menuPath",
+                "menuMnemonic","menuShortcut","menuSuffix","denied","stable"})
+            {
+                change("reset");
+                change("menuStart");
+                var commands=app.MenuCommands();
+                Check(commands.Length==2,"Missing native menu controls");
+                var save=commands.Single(c=>((string)c["label"]).Contains("&Save A"));
+                Check(Equals(save["shortcut"],"ctrl+s"),"Missing original shortcut");
+                int checks=0;
+                Func<bool> confirm=delegate {
+                    if (++checks==2)
+                    {
+                        if (action=="denied") return false;
+                        if (action!="stable") change(action);
+                    }
+                    return true;
+                };
+                string result="queued";
+                try { app.InvokeMenu((string)save["command_id"],confirm); }
+                catch (LiveFailure ex) { result=ex.Code; }
+                string received=change("menuState");
+                // Restore before replay and do not list again until both
+                // original tokens have been challenged.
+                change("menuRestore");
+                foreach (var row in commands)
+                    Fails(()=>app.InvokeMenu((string)row["command_id"],confirm),"menu");
+                bool stable=action=="stable";
+                string expected=stable ? "queued" : action=="denied" ? "expired" : "menu";
+                string replay=change("menuState"), records=change("records");
+                bool ok=checks==2 && result==expected && received==(stable ? "1 0" : "0 0") &&
+                    replay==received && records==(stable ? "0 0 0 1 0 initial initial" : "0 0 0 0 0 initial initial");
+                if (action=="menuMnemonic" || action=="menuShortcut" || action=="menuSuffix")
+                {
+                    change(action);
+                    int listed=app.MenuCommands().Length;
+                    ok=ok && listed==0;
+                    Console.WriteLine("Native {0} ambiguous commands listed={1}",action,listed);
+                }
+                if (!ok) failures++;
+                Console.WriteLine("{0} native {1}, confirms={2}, outcome={3}, WM_COMMAND A/B={4}, old tokens refused",
+                    ok ? "PASS" : "FAIL",action,checks,result,received);
+            }
+            change("menuLiteral");
+            Check(app.MenuCommands().Length==2,"Escaped ampersand lost its literal meaning");
+            Check(failures==0,"Unexpected native menu outcomes "+failures);
+            Console.WriteLine("PASS native menu literal ampersand remains distinct");
+        }
+
         private static void NativeGuards(string path,string home)
         {
             File.WriteAllText(Path.Combine(home,"native-guards.flag"),"");
@@ -297,6 +349,8 @@ namespace LightSpace
                 Check(change("status")=="1 0 1 written","Expected a single verified native edit and invocation");
                 Console.WriteLine("PASS native edit and button delivered once each");
                 DocumentGuards(app,change);
+                MenuGuards(app,change);
+                change("reset");
 
                 foreach(string action in new[]{"short","longBefore","longDuring"})
                 {

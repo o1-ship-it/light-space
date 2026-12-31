@@ -204,7 +204,7 @@ async function single(root) {
     item.identity=disk(item,'');
     const groups=vscode.window.tabGroups;
     function verify() { disk(item,item.saved); }
-    let doc, closedVersion;
+    let doc, closedVersion, reopening=false;
     function empty() {
         return groups.all.length===1 && groups.activeTabGroup.tabs.length===0 &&
             !vscode.window.activeTextEditor && vscode.window.visibleTextEditors.length===0;
@@ -241,14 +241,28 @@ async function single(root) {
     }
     async function perform({op, version, value}) {
         if (op==='vacant' || op==='reopen') {
+            if (op==='vacant' && reopening && !empty()) {
+                // showTextDocument may have taken effect before failing. Inspect only.
+                if (!closedVersion || closedVersion!==version) throw Error('stale');
+                selected();
+                if (doc.isDirty || doc.getText()!==item.saved) throw Error('verify');
+                closedVersion=undefined;
+                reopening=false;
+                return {ok:true, text:item.saved, version:doc.version, dirty:false, closed:false};
+            }
             vacant(version);
-            if (op==='vacant') return {ok:true, text:item.saved, version, dirty:false};
-            // A read can never open a tab. Consume the binding before the first effect.
+            if (op==='vacant') return {ok:true, text:item.saved, version, dirty:false, closed:true};
+            // The host already consumed the action ID. Keep the saved binding until
+            // the tab, model and disk have all been checked, even on a rejected promise.
+            reopening=true;
+            try {
+                await open();
+                selected();
+                if (doc.isDirty || doc.getText()!==item.saved) throw Error('verify');
+            } catch { throw Error('partial'); }
             closedVersion=undefined;
-            await open();
-            selected();
-            if (doc.isDirty || doc.getText()!==item.saved) throw Error('verify');
-            return {ok:true, text:doc.getText(), version:doc.version, dirty:false};
+            reopening=false;
+            return {ok:true, text:item.saved, version:doc.version, dirty:false};
         }
         if (closedVersion) throw Error('inactive');
         selected();
@@ -330,7 +344,7 @@ exports.activate = async context => {
             result=await dispatch(JSON.parse(data));
         }
         catch (err) {
-            const known=['file','inactive','stale','size','edit','verify','save','dirty','close','op'];
+            const known=['file','inactive','stale','size','edit','verify','save','dirty','close','partial','op'];
             result = {ok:false,reason:known.includes(err?.message)?err.message:'other'};
         }
         buffer = Buffer.alloc(0);

@@ -114,10 +114,18 @@ namespace LightSpace
                                 }
                                 object result = client.Released ? Wire.Failure("expired", "连接已结束。") :
                                     target.Invoke(client, name, args);
+#if LIGHTSPACE_CHECKS
+                                var boundary=target.TestBoundary;
+                                if (boundary!=null) boundary("reply_"+name);
+#endif
                                 string encoded = Wire.Encode(new { close = client.Released, result });
                                 if (!ending && !(result is ToolFailure) && !target.CanDeliver(client))
                                 {
-                                    encoded = Wire.Encode(new { close = client.Released,
+                                    // A local decision may have landed between Invoke and
+                                    // delivery. Only refresh that connection's status.
+                                    string fresh=name=="get_workspace_status" || name=="request_access"
+                                        ? target.LatestStatusReply(client) : null;
+                                    encoded = fresh ?? Wire.Encode(new { close = client.Released,
                                         result = Wire.Failure("expired", "连接或授权变化，已丢弃这次的响应。") });
                                 }
                                 if (client.Released && client.EndReason!=null)

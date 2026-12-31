@@ -26,6 +26,7 @@ namespace LightSpace
         private int version;
         private string saved="", current="";
         internal bool Closed { get; private set; }
+        internal bool Reopening { get; private set; }
 
         internal static bool IsCode(string path)
         {
@@ -43,6 +44,9 @@ namespace LightSpace
             using (var src=Assembly.GetExecutingAssembly().GetManifestResourceStream("LightSpace.Document.js"))
             using (var dst=new FileStream(Path.Combine(folder,"index.js"),FileMode.CreateNew,FileAccess.Write))
                 src.CopyTo(dst);
+#if LIGHTSPACE_CHECKS
+            PermissionTests.TestReopenFailures(folder);
+#endif
         }
 
         internal CodeDocument(ApplicationJob application,string sid,out string args,bool pythonProject=false,string image=null)
@@ -108,7 +112,7 @@ namespace LightSpace
                         AgentProtocol.Check(Equals(reply["ok"],false));
                         string reason=AgentProtocol.Text(reply["reason"],16);
                         throw new LiveFailure(reason=="stale"?"stale":reason=="inactive"?"code_inactive":
-                            reason=="close"?"code_close":reason=="verify" || reason=="file"?"code_verify":
+                            reason=="partial"?"partial":reason=="close"?"code_close":reason=="verify" || reason=="file"?"code_verify":
                             reason=="dirty" && Project!=null?"code_dirty":"code_edit");
                     }
                     if (!job.Own(writer)) throw new LiveFailure("code_connect");
@@ -122,12 +126,21 @@ namespace LightSpace
         private string Read(string op,string value)
         {
             if (Closed!=(op=="vacant" || op=="reopen")) throw new LiveFailure("code_inactive");
+            if (op=="reopen") Reopening=true;
             var reply=Exchange(new { op,version,value },op=="read" || op=="vacant");
-            AgentProtocol.Keys(reply,"ok","text","version","dirty");
+            bool stillClosed=false;
+            if (op=="vacant")
+            {
+                AgentProtocol.Keys(reply,"ok","text","version","dirty","closed");
+                stillClosed=AgentProtocol.Flag(reply["closed"]);
+                if (!stillClosed && !Reopening) throw new LiveFailure("code_verify");
+            }
+            else AgentProtocol.Keys(reply,"ok","text","version","dirty");
             string text=AgentProtocol.Text(reply["text"],4000);
             bool modified=AgentProtocol.Flag(reply["dirty"]);
             int next=AgentProtocol.Number(reply["version"],1,Int32.MaxValue);
-            if (op!="reopen" && version!=0 && (op=="replace" ? next<version : next!=version))
+            bool restored=op=="reopen" || op=="vacant" && !stillClosed;
+            if (!restored && version!=0 && (op=="replace" ? next<version : next!=version))
                 throw new LiveFailure("stale");
             if (op=="replace")
             {
@@ -145,7 +158,8 @@ namespace LightSpace
             current=text;
             version=next;
             dirty=modified;
-            Closed=op=="close" || op=="vacant";
+            Closed=op=="close" || stillClosed;
+            if (!Closed) Reopening=false;
             return text;
         }
 
@@ -160,12 +174,12 @@ namespace LightSpace
             Invalidate();
             if (offset!=0) throw new LiveFailure("scope");
             if (Project!=null) return Project.Inspect();
+            if (Closed) Read("vacant","");
             if (Closed)
             {
-                string copy=Read("vacant","");
                 command=Guid.NewGuid().ToString("N");
                 return new Map {{"site","后台应用"},{"title","VS Code · "+FileName+" · 已保存，标签页已关闭"},
-                    {"text",copy},{"truncated",false},{"nextOffset",null},{"controls",new object[]{
+                    {"text",current},{"truncated",false},{"nextOffset",null},{"controls",new object[]{
                         new {control_id=command,role="button",action="invoke",name="恢复 "+FileName+" 标签页",value=""}
                     }}};
             }
@@ -237,15 +251,17 @@ namespace LightSpace
             if (list.Count!=1 || list[0]!=window) throw new LiveFailure("code_inactive");
         }
 
-        internal string CheckEditor()
+        internal string CheckEditor(bool inspecting=false)
         {
             var clock=Stopwatch.StartNew();
             do
             {
                 CheckEditorWindow();
                 string title=TextOf(window,160);
-                if (application.Editor.Closed ? CodeView.VacantTitle(title) :
-                    CodeView.MatchTitle(title,application.Editor.ActiveFile)) return title;
+                var editor=application.Editor;
+                if (editor.Closed && CodeView.VacantTitle(title)) return title;
+                if ((!editor.Closed || inspecting && editor.Reopening) &&
+                    CodeView.MatchTitle(title,editor.ActiveFile)) return title;
                 Thread.Sleep(80);
             } while (clock.ElapsedMilliseconds<2500);
             throw new LiveFailure("code_inactive");

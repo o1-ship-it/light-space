@@ -603,7 +603,7 @@ namespace LightSpace
             long at=clock.ElapsedMilliseconds;
             if (at<nextAlertAt || !DesktopNative.DefaultDesktop()) return;
             if (pane.Notice.TrySend(pending,at,EnsureTray,
-                delegate(string title,string text) { tray.ShowBalloonTip(6500,title,text,ToolTipIcon.Info); }))
+                delegate(string title,string text) { tray.ShowBalloonTip(6500,title,text,ToolTipIcon.Info); },pane.Owner.Record))
             {
                 lastAlert=pane;
                 nextAlertAt=at+6500;
@@ -619,7 +619,7 @@ namespace LightSpace
             private int attempts;
             private long retryAt;
             private bool sent;
-            internal bool TrySend(Snapshot pending,long at,Action showIcon,Action<string,string> alert)
+            internal bool TrySend(Snapshot pending,long at,Action showIcon,Action<string,string> alert,Action<string> record=null)
             {
                 var review=Review(pending);
                 if (pending==null || pending.Code==null || pending.Approved && review==null || pending.PairSeconds<=0) return false;
@@ -644,7 +644,12 @@ namespace LightSpace
                     sent=true;
                     return true;
                 }
-                catch (System.ComponentModel.Win32Exception) { return false; }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    if (attempts==1 && record!=null) record("托盘通知未发出，待审期间将重试。");
+                    if (attempts==3 && record!=null) record("托盘通知连续三次失败，待审时限不变。");
+                    return false;
+                }
             }
         }
 
@@ -654,13 +659,40 @@ namespace LightSpace
             var handle = Handle;
             waitingInTray = true;
             temporaryRequest = AppLibrary.Temporary;
-            if (DesktopNative.DefaultDesktop()) HideToTray();
             FormClosed += delegate { Application.ExitThread(); };
             timer.Start();
-            Application.Run();
+            // The constructor may already have tried a pending notice. Do not
+            // bypass its backoff with a second, unconditional icon attempt.
+            bool standby = current.Notice.Code==null && (other==null || other.Notice.Code==null);
+            RunApprovalLoop(standby && DesktopNative.DefaultDesktop(), EnsureTray, Controller.Record, Application.Run);
+        }
+
+        internal static void RunApprovalLoop(bool standbyIcon, Action showIcon, Action<string> record, Action run)
+        {
+            if (standbyIcon)
+            {
+                try { showIcon(); }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    record("暂时无法显示托盘图标，收到申请后将重试通知。");
+                }
+            }
+            // Pending requests use their own notification budget and deadline.
+            run();
         }
 
         private void EnsureTray()
+        {
+            try { ShowTrayIcon(); }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                // A failed Visible setter can leave an unusable icon marked visible.
+                DisposeTray();
+                throw;
+            }
+        }
+
+        private void ShowTrayIcon()
         {
             if (tray == null)
             {
@@ -672,7 +704,10 @@ namespace LightSpace
                 trayMenu.Items.Add(trayStop);
                 trayMenu.Items.Add(new ToolStripSeparator());
                 trayMenu.Items.Add("退出并清理", null, delegate { Close(); });
-                tray = new NotifyIcon { Icon = logo, Text = "轻境", ContextMenuStrip = trayMenu };
+                tray = new NotifyIcon();
+                tray.Icon = logo;
+                tray.Text = "轻境";
+                tray.ContextMenuStrip = trayMenu;
                 tray.DoubleClick += delegate { ShowManager(); };
                 tray.BalloonTipClicked += delegate { ShowManager(); };
             }
@@ -726,14 +761,24 @@ namespace LightSpace
             catch (Exception ex) { Report(ex.Message, true); }
         }
 
+        private void DisposeTray()
+        {
+            var icon = tray;
+            var menu = trayMenu;
+            tray = null;
+            trayMenu = null;
+            trayPause = trayStop = null;
+            try { if (icon != null) icon.Dispose(); }
+            finally { if (menu != null) menu.Dispose(); }
+        }
+
         protected override void Dispose(bool disposing)
         {
             if (disposing && !IsDisposed)
             {
                 closing = true;
                 timer.Dispose();
-                if (tray != null) tray.Dispose();
-                if (trayMenu != null) trayMenu.Dispose();
+                DisposeTray();
                 if (logo != null) logo.Dispose();
             }
             base.Dispose(disposing);

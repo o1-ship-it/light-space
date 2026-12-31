@@ -425,6 +425,30 @@ namespace LightSpace
                     now() < client.Until && (space != null ? space.Valid : !client.Approved && client.Request != null);
         }
 
+        // Called only for a successful consent/status reply whose original
+        // generation is no longer deliverable. Rebuild metadata for this pipe
+        // under the same lock as the decision. Never revive a generation,
+        // issue a new request, replay an operation or re-encode task contents.
+        internal string LatestStatusReply(Connection client)
+        {
+            lock (gate)
+            {
+                if (disposed || client==null || client!=peer || client.Released) return null;
+                long at=now();
+                if (space!=null && !space.Valid) return null;
+                if (space==null && client.Request==null) return null;
+                if (client.Previous!=null && at>=client.Until && at<client.OriginalUntil)
+                    DeclineChange(client.Code);
+                if (peer!=client || client.Released) return null;
+                if (at>=client.Until || space!=null && at>=until)
+                {
+                    Release("授权或申请已过期","expired");
+                    return null;
+                }
+                return Wire.Encode(new { close=false, result=Status(client) });
+            }
+        }
+
         internal bool Revoke(string code)
         {
             lock (gate)
